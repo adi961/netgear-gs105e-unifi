@@ -11,11 +11,11 @@ VERSION ?= $(shell git describe --always --dirty 2>/dev/null || echo dev)
 # LOW into the 4 KB before the image header that sits at 0x5000, BANKED behind it. Nothing in LOW runs before the guard
 # has counted the start. BANK4 is what comes after bank 3 in the flash. Between banks only functions marked __banked can be
 # called, and common code called from bank 4 must not call bank 3.
-COMMON := main hw gcm text client
+COMMON := main hw gcm text
 LOW := neighbors
-FAR := tls p256 sha256 random page
+FAR := config loops stp tls p256 sha256 random page
 ASM := start field block
-BANKED := switch net guard http settings inform network dns discover probe
+BANKED := switch net client guard http settings inform network dns discover probe
 # --nogcse: with it on, SDCC 4.6.0 takes a parameter's old value after a loop that changed it (docs/compiler.md)
 FLAGS := -mmcs51 --nogcse --model-large --std-c23 --opt-code-size --Werror -DVERSION='"$(VERSION)"' $(EXTRA)
 HEADERS := $(wildcard src/*.h)

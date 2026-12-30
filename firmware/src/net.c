@@ -6,9 +6,11 @@
 #include "guard.h"
 #include "hw.h"
 #include "inform.h"
+#include "loops.h"
 #include "neighbors.h"
 #include "net.h"
 #include "settings.h"
+#include "stp.h"
 #include "switch.h"
 #include "tls.h"
 
@@ -616,6 +618,7 @@ void net_start(void)
 
 void net_poll(void)
 {
+    static const __xdata uint8_t to_switches[6] = {0x01, 0x80, 0xC2};
     uint8_t budget = 8;
     while (budget--) {
         uint16_t len = frame_receive();
@@ -624,14 +627,18 @@ void net_poll(void)
         entropy[len & 7] ^= TL0;
         entropy[TL0 & 7] += rx_frame[len - 1] ^ TH0;
         if (get16(rx_frame + ETH_TYPE) == 0x8100 && len > 22) {
-            // From our own VLAN a frame should come without its tag; if the chip left it on, it goes here
+            // From our own VLAN a frame should come without its tag; if the chip left it on, it goes here. So does the one of
+            // what switches say to each other, whichever VLAN it is
             uint8_t i;
-            if (get16(rx_frame + 16) != 0x88CC && (!settings.network.count || (get16(rx_frame + 14) & 0x0FFF) != settings.network.management)) continue;
+            if (!same(rx_frame, to_switches, 5) && (!settings.network.count || (get16(rx_frame + 14) & 0x0FFF) != settings.network.management)) continue;
             for (i = 12; i--;) rx_frame[i + 4] = rx_frame[i];
             rx_frame += 4;
             len -= 4;
         }
+        if (same(rx_frame, to_switches, 6)) stp_in(len);
         if (get16(rx_frame + ETH_TYPE) == 0x88CC) lldp_in(len);
+        if (get16(rx_frame + ETH_TYPE) == LOOPS_TYPE && len >= 19) loops_in();
+        if (rx_port < PORTS && STP_STATE(rx_port) != FORWARDING) continue;        // the chip passes on what comes in on a closed port, too
         if (!(rx_frame[0] & 1) && !same(rx_frame, my_mac, 6)) continue;
         if (get16(rx_frame + ETH_TYPE) == 0x0806) arp_in(len);
         if (get16(rx_frame + ETH_TYPE) == 0x0800) ip_in(len);
@@ -646,6 +653,7 @@ void net_poll(void)
     dns_poll();
     discover_poll();
     lldp_poll();
+    stp_poll();
     lights_poll();                           // here, so blinking goes on while a packet is encrypted
     if (dhcp_state != DHCP_NOT && uptime >= dhcp_next) dhcp_ask();
     if (all(my_ip, 0, 4) && uptime - dhcp_since >= FALLBACK_AFTER && dhcp_state == DHCP_LOOKING) {

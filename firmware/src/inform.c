@@ -6,9 +6,11 @@
 #include "discover.h"
 #include "dns.h"
 #include "inform.h"
+#include "loops.h"
 #include "neighbors.h"
 #include "net.h"
 #include "settings.h"
+#include "stp.h"
 #include "switch.h"
 #include "text.h"
 #include "tls.h"
@@ -31,12 +33,13 @@ static __xdata bool busy, locating;
 #define PAUSE 600
 #endif
 #define PAUSES 7                         // doublings
-static __xdata network_t before, wanted;
+static __xdata network_t before;
+#define wanted (*(__xdata network_t *)tx_buffer)     // only while a config is read, and nothing is sent then
 static __xdata uint8_t before_version[17], failed_version[17];
 #define trial settings_frozen            // so nothing of it reaches the flash, whoever asks for a save
 static __xdata uint8_t failures;
 static __xdata uint32_t trial_ends, failed_until;
-__xdata uint8_t inform_result;
+__xdata uint8_t inform_result, inform_uplink;
 
 static const __code uint8_t default_key[16] = {0xBA, 0x86, 0xF2, 0xBB, 0xE1, 0x07, 0xC7, 0xC5, 0x7E, 0xB5, 0xF2, 0x69, 0x07, 0x75, 0xC7, 0x12};
 static __xdata uint8_t key[16];          // the one the last packet went out with
@@ -91,15 +94,16 @@ static void port_row(uint8_t p)
     out_number(p + 1);
     out_text(",\"media\":\"GE\",\"speed_caps\":1048623,\"port_poe\":false,\"poe_caps\":0,\"jumbo\":false");
     text("op_mode", settings.network.mirror_to == p + 1 ? "mirror" : "switch");
-    flag("autoneg", !settings.network.port[p].link);
+    flag("autoneg", !(settings.network.port[p].link & LINK));
     flag("flowctrl_rx", link.pause_in);
     flag("flowctrl_tx", link.pause_out);
     flag("enable", !(settings.network.off >> p & 1));
-    flag("is_uplink", p == client_port_in);
+    if (loops_off >> p & 1) out_text(",\"error_disabled\":true,\"error_disabled_reason\":1");     // UniFi warns of the loop
+    flag("is_uplink", p + 1 == inform_uplink);
     flag("up", link.up);
     number("speed", link.speed);
     flag("full_duplex", link.full_duplex);
-    text("stp_state", link.up ? "forwarding" : "disabled");
+    text("stp_state", !link.up ? "disabled" : STP_STATE(p) == FORWARDING ? "forwarding" : STP_STATE(p) == LEARNING ? "learning" : "discarding");
     port_counter(p, MIB_IN_OCTETS, 4, big);
     field("rx_bytes");
     out_big(big);
@@ -161,7 +165,7 @@ static void say(void)
              "\"total_max_power\":0,\"hw_caps\":0,\"fw_caps\":2,\"fw2_caps\":0,\"lldp_table\":[");
     lldp_out();
     out_text("],\"ssh_session_table\":[],"
-             "\"switch_caps\":{\"feature_caps\":44,\"vlan_caps\":6,\"max_mirror_sessions\":1},\"sys_stats\":{\"mem_total\":49152,\"mem_used\":36000,"
+             "\"switch_caps\":{\"feature_caps\":1048684,\"vlan_caps\":6,\"max_mirror_sessions\":1},\"sys_stats\":{\"mem_total\":49152,\"mem_used\":36000,"
              "\"mem_buffer\":0},\"system-stats\":{\"mem\":\"73.2\",\"uptime\":\"");
     out_number(uptime);
     out_text("\"},\"if_table\":[{\"name\":\"eth0\",\"up\":true,\"full_duplex\":true,\"speed\":1000,\"num_port\":5");
@@ -186,7 +190,7 @@ static void send(void)
     if (settings.adopted) memcpy(key, settings.key, 16);
     else memcpy(key, default_key, 16);
 
-    hosts_scan(client_port_in);
+    hosts_scan(inform_uplink - 1);
     out_start(h + HEAD, PLAIN);
     say();
     len = out - (h + HEAD);
@@ -367,7 +371,7 @@ bool inform_adopt(__xdata uint8_t *words, const __xdata uint8_t *from) __banked
 
 static void obey(void)
 {
-    static __xdata uint8_t *__xdata type, *__xdata mgmt, *__xdata config, *__xdata command, *__xdata time, *__xdata interval;
+    static __xdata uint8_t *__xdata type, *__xdata mgmt, *__xdata config, *__xdata command, *__xdata time, *__xdata interval, *__xdata port;
     static __xdata uint8_t now[16], version[17], new_key[16];
     __xdata uint8_t *p;
     heard = buffer;
@@ -375,6 +379,7 @@ static void obey(void)
     mgmt = find("mgmt_cfg");
     config = find("system_cfg");
     command = find("cmd");
+    port = find("port");
     time = find("server_time_in_utc");
     interval = find("interval");
     if (interval) {
@@ -453,6 +458,7 @@ static void obey(void)
         command = string(command);
         if (is(command, "set-locate")) locating = true;
         if (is(command, "unset-locate")) locating = false;
+        if (is(command, "port-recovery") && port) loops_forgive(*port - '1');
         next = uptime + 1;               // there may be more
     }                                    // an "upgrade" would be Ubiquiti's firmware: not for this switch
 }
@@ -552,8 +558,10 @@ void inform_poll(void)
         if (client_state < CLIENT_DONE) return;
         busy = false;
         next = uptime + (trial || locating ? 5 : settings.adopted ? 28 : 10);
-        if (client_state == CLIENT_DONE) hear();
-        else result(INFORM_FAILED);
+        if (client_state == CLIENT_DONE) {
+            inform_uplink = client_port_in + 1;      // not before: somebody else may have the controller's address, too
+            hear();
+        } else result(INFORM_FAILED);
         client_state = CLIENT_IDLE;
     } else if (get32(my_ip) && uptime >= next && !tls_busy) {
         next = uptime + 15;

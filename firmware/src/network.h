@@ -15,6 +15,10 @@ typedef struct {
 } vlan_t;
 
 #define LINK_FULL 4                // with 1, 2, 3 for 10, 100, 1000 Mbit/s; 0 is autonegotiation
+#define LINK 7
+#define LOOP_PROTECTION 8          // beside them in `link`, so the settings of older versions still fit
+#define NO_STP 16                  // spanning tree is off at this port
+#define LEFT_OUT 32                // something the controller wants of this port cannot be done, and the rest was applied
 enum { STORM_BROADCAST, STORM_MULTICAST, STORM_UNICAST, STORMS };
 
 typedef struct {
@@ -31,15 +35,20 @@ typedef struct {
     vlan_t vlan[VLANS];
     port_t port[PORTS];
     uint8_t off, isolated, pause;  // a bit for each port: switched off, kept from other isolated ones, flow control
-    uint8_t mirror_from, mirror_to;        // port numbers from 1, or 0
+    uint8_t mirror_from : 4;               // port numbers from 1, or 0
+    uint8_t stp_priority : 4;              // times 4096. Where older versions wrote zeros, as is the next one
+    uint8_t mirror_to : 4;
+    uint8_t stp : 4;                       // STP_OFF, ..
     uint8_t ip[4], netmask[4], gateway[4]; // ip all zero: DHCP
     uint8_t name[NAME];
 } network_t;
 
-void network_defaults(__xdata network_t *n);
-bool network_parse(const __xdata uint8_t *config, __xdata network_t *n);   // false: not something this switch can do
+void network_defaults(__xdata network_t *n) __banked;
+bool network_parse(const __xdata uint8_t *config, __xdata network_t *n) __banked;   // false: not something this switch can do
 void network_start(void);          // once, before the first network_apply()
 void network_apply(const __xdata network_t *n) __reentrant;
+void network_ports(void) __banked __reentrant; // speed, and on or off, for the ports where that has changed
+void network_paths(void) __banked __reentrant; // who may send to whom
 void network_leave(void);          // to the bootloader, with the ports as it expects them
 
 #endif

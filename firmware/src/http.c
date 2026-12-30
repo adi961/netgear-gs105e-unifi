@@ -5,6 +5,7 @@
 #include "net.h"
 #include "page.h"
 #include "settings.h"
+#include "stp.h"
 #include "switch.h"
 #include "text.h"
 
@@ -76,6 +77,8 @@ static void status(void)
         port_link(i, &link);
         out_text(i ? ",{\"up\":" : "{\"up\":");
         out_text(link.up ? "true" : "false");
+        if (settings.network.port[i].link & LEFT_OUT) out_text(",\"left_out\":true");
+        if (link.up && STP_STATE(i) != FORWARDING) out_text(",\"closed\":true");
         out_text(settings.network.off >> i & 1 ? ",\"off\":true,\"speed\":" : ",\"off\":false,\"speed\":");
         out_number(link.speed);
         port_counter(i, MIB_IN_OCTETS, 4, counter);

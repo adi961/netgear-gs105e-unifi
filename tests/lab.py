@@ -15,6 +15,7 @@
 
 import http.cookiejar
 import json
+import os
 import pathlib
 import secrets
 import ssl
@@ -112,7 +113,7 @@ def switch(told=False):
     docker("rm", "-f", SWITCH, check=False)
     (DIR / "flash.bin").write_bytes(flash() * 2)
     script = ("python3 -u /repo/emulator/tap.py 192.168.0.10/24 4001 4000 & sleep 1; "
-              f"sleep infinity | RTL51_CONTROLLER={'192.168.0.10' if told else ''} RTL51_ONE_HOST=1 /cache/rtl51-gs105e boot -http 127.0.0.1:8081 -port 2=127.0.0.1:4000,peer=127.0.0.1:4001 "
+              f"sleep infinity | RTL51_CHIPID={os.environ.get('RTL51_CHIPID', '')} RTL51_CONTROLLER={'192.168.0.10' if told else ''} RTL51_ONE_HOST=1 /cache/rtl51-gs105e boot -http 127.0.0.1:8081 -port 2=127.0.0.1:4000,peer=127.0.0.1:4001 "
               + "".join(f"-port {p}=127.0.0.1:40{p}0,peer=127.0.0.1:40{p}1 " for p in (3, 4, 5)) + "/cache/lab/flash.bin")
     docker("run", "-d", "--name", SWITCH, "--network", f"container:{UNIFI}", "--cap-add", "NET_ADMIN", "--device", "/dev/net/tun",
            "-v", f"{ROOT}:/repo:ro", "-v", f"{(ROOT / '.cache').resolve()}:/cache:ro", PYTHON, "sh", "-c", script)
