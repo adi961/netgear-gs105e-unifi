@@ -47,6 +47,7 @@ from emulator import LABEL, Switch, change, flash, login  # noqa: E402
 from port22 import Announcements, hangs_up, knock, order  # noqa: E402
 
 DEFAULT = bytes.fromhex("ba86f2bbe107c7c57eb5f2690775c712")
+OLD_CHIP = "RTL51_CHIPID" in os.environ         # the one in switches marked VA
 KEY = bytes.fromhex("6b2e1f0c9d8a7b6c5d4e3f2a1b0c9d8e")
 SETTINGS = 0xF8000
 
@@ -456,11 +457,15 @@ switch.port.4.stormctrl.ucast=9000
             self.assertEqual(r[0x2084], 0x0DE1)
             limits = [r[0x38C + 2 * p] | r[0x38D + 2 * p] << 16 for p in range(5)]
             self.assertEqual(limits, [0x1FFFF, 0x1FFFF, 6250, 1, 0x1FFFF])
+            if OLD_CHIP:                 # what Netgear's firmware writes on the newer one only
+                only_new = {0x301, 0x9DA, 0x121E, 0x1233, 0x1237, 0x1239, 0x123A, 0x1303, 0x1304, 0x13E2, 0x13EB, 0x13F9, 0x1440, 0x1441, 0x1D25, 0x1D32, 0x1D3F, 0x2014, 0x2034, 0x2054, 0x2074, 0x2094}
+                done = list(trace.writes())
+                self.assertEqual(only_new & {a for a, _ in done[done.index((0x13C2, 0)):]}, set())
             # Port 3: broadcast by meter 20, 100 frames. Port 4: multicast, known or not, by 25 and 26, unknown unicast by 27
             self.assertEqual([r.get(x, 0) for x in (0xA40, 0xA41, 0xA43, 0xA42)], [4, 8, 8, 8])
             self.assertEqual((r[0xA45] & 0xFF, r[0xA4D] >> 8, r[0xA5D] >> 8, r[0xA55] >> 8), (20, 25, 26, 27))
-            self.assertEqual([r[0x1400 + 2 * m] for m in (20, 25, 26, 27)], [100, 200, 200, 0x1FFF])
-            self.assertEqual(r[0x1441], 1 << 4 | 7 << 9)
+            self.assertEqual([r[0x1400 + 2 * m] for m in (20, 25, 26, 27)], [25, 50, 50, 2250] if OLD_CHIP else [100, 200, 200, 0x1FFF])
+            self.assertEqual(r.get(0x1441, 0), 0 if OLD_CHIP else 1 << 4 | 7 << 9)
 
             set_ports("3", "switch.port.3.isolation=enabled\nswitch.port.4.isolation=enabled\n")
             self.assertEqual(reach(a, b"alone"), [None, 0])

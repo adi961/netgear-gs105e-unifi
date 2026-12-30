@@ -275,10 +275,11 @@ static void storms(uint8_t p, const __xdata port_t *port)
             continue;
         }
         frames = port->storm[kind[i]];
-        if (frames > 0x1FFF) frames = 0x1FFF;             // the most a meter counts in frames
+        if (old_chip) frames = (frames >> 2) + !!(frames & 3);       // it counts 8 kbit/s only: as if a frame had 250 bytes
+        else if (frames > 0x1FFF) frames = 0x1FFF;        // the most a meter counts in frames
         reg_write(0x1400 + (meter << 1), frames);
         reg_write(0x1401 + (meter << 1), 0);
-        reg_set(0x1440 + (meter >> 4), 1U << (meter & 15));        // frames, not bits
+        if (!old_chip) reg_set(0x1440 + (meter >> 4), 1U << (meter & 15));      // frames, not bits
         v = reg_read(reg);
         reg_write(reg, p & 1 ? (v & 0x00FF) | (uint16_t)meter << 8 : (v & 0xFF00) | meter);
         reg_set(enable[i], bit);

@@ -1,5 +1,5 @@
 diff --git a/pkg/fabric/rtl8367/registers.go b/pkg/fabric/rtl8367/registers.go
-index 91c3707..4fd9bf6 100644
+index 91c3707..b3f97a1 100644
 --- a/pkg/fabric/rtl8367/registers.go
 +++ b/pkg/fabric/rtl8367/registers.go
 @@ -1,6 +1,9 @@
@@ -38,7 +38,17 @@ index 91c3707..4fd9bf6 100644
  func modelForChip(chipID uint16) chip.ModelSpec {
  	if chip.ModelRTL8367C.Matches(uint32(chipID)) {
  		return chip.ModelRTL8367C
-@@ -580,6 +602,8 @@ func (a *ASIC) ReadReg16(reg uint16) uint16 {
+@@ -569,6 +591,9 @@ func (a *ASIC) ReadReg16(reg uint16) uint16 {
+ 	switch reg {
+ 	case RegChipID:
+ 		if a.Regs[RegMagicID] == MagicIDUnlock {
++			if v, err := strconv.ParseUint(os.Getenv("RTL51_CHIPID"), 0, 16); err == nil {
++				return uint16(v)
++			}
+ 			return a.chipID
+ 		}
+ 	case RegChipVer:
+@@ -580,6 +605,8 @@ func (a *ASIC) ReadReg16(reg uint16) uint16 {
  		}
  	case RegIndrectAccessStatus, RegMIBCtrl0:
  		return 0
@@ -133,3 +143,18 @@ index 3385185..bb6fed8 100644
  	"content-type":   "Content-Type",
  	"content-length": "Content-Length",
  }
+diff --git a/pkg/soc/regbus.go b/pkg/soc/regbus.go
+index 4025521..68d5804 100644
+--- a/pkg/soc/regbus.go
++++ b/pkg/soc/regbus.go
+@@ -156,6 +156,10 @@ func AttachRegBus32(cpu *mcs51.CPU, backend RegBackend32) {
+ // AttachSplitRegBus16 hooks the split-staged 16-bit switchcore SFR bus (0xA4:0xA5 write, 0xA6:0xA7 read)
+ // onto cpu and traces register reads/writes (TraceReg) when backend implements Tracer() *Tracer.
+ func AttachSplitRegBus16(cpu *mcs51.CPU, backend RegBackend16) {
++	// Older RTL8367 parts have their input pins here, newer ones in switch register 0x1D19.
++	cpu.SetSFRHooks(0x95, func(c *mcs51.CPU, addr byte) byte {
++		return byte(backend.ReadReg16(0x1D19))
++	}, nil)
+ 	cpu.SetRawSFR(SFR_EXEC_GO, 0)
+ 	cpu.SetSFRHooks(SFR_EXEC_STATUS, func(c *mcs51.CPU, addr byte) byte {
+ 		return 0 // Always ready

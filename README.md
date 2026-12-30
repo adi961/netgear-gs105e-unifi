@@ -25,8 +25,9 @@ ignored), SSH, HTTPS for the page or for reporting to the controller. Jumbo fram
 
 It has to be a **GS105Ev2**. Other models, also similar ones such as the GS105E v1 or GS108E, are not supported.
 
-There are two kinds with different bootloaders. Netgear's page shows the bootloader version. Supported is the kind whose
-version ends in `-VB` (`V1.4.0.5-VB`). On a chip it does not know the firmware goes back to the bootloader.
+There are two kinds with different chips and bootloaders, and both are supported. Netgear's page shows the bootloader
+version: `V1.4.0.5-VB` is the newer kind, `V1.4.0.5` the older. Storm control is only approximate on the older one: its
+chip counts bits, not frames. On a chip it does not know the firmware goes back to the bootloader.
 
 ## Installing
 

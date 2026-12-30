@@ -1,6 +1,8 @@
 #include <string.h>
 #include "hw.h"
 #include "settings.h"
+#include "sfr.h"
+#include "switch.h"
 
 __xdata settings_t settings;
 __xdata bool settings_frozen;
@@ -85,7 +87,7 @@ void button_poll(void)
 {
     static __xdata bool released, held;
     static __xdata uint32_t since;
-    if (reg_read(0x1D19) & 2) {
+    if ((old_chip ? PIN_IN : reg_read(0x1D19)) & 2) {
         if (button_long) {
             put_text("reset button: back to the defaults\n");
             settings_defaults();

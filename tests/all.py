@@ -34,8 +34,10 @@ def run(job):
     return label, r.returncode, r.stdout
 
 
-jobs = [(f"unifi {n}", "unifi.py", n, {}) for n in names("unifi.py")]
-for kind, more in (("VA", {}), ("VB", VB)):
+OLD_CHIP = {"RTL51_CHIPID": "0x6000"}
+jobs = []
+for kind, unifi, more in (("VA", OLD_CHIP, OLD_CHIP), ("VB", {}, VB)):
+    jobs += [(f"unifi {n}, chip {kind}", "unifi.py", n, unifi) for n in names("unifi.py")]
     jobs += [(f"emulator {n}, bootloader {kind}", "emulator.py", n, more) for n in names("emulator.py")]
 jobs.append(("crypto", "crypto.py", None, {}))
 jobs = [j for j in jobs if len(sys.argv) < 2 or any(w in j[0] for w in sys.argv[1:])]

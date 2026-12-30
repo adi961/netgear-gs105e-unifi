@@ -25,8 +25,15 @@ firmware writes to the chip is only checked for the right value in the right reg
 
 Netgear's page shows the bootloader version; one that ends in `-VB` is the second kind. The two have different
 bootloaders, and Netgear's firmware tells them apart by the chip's number in register `0x1300`: it sets up `0x6367`,
-`0x0276` and `0x0597` in one way, and everything else in another. This firmware does it the first way only, and goes back
-to the bootloader on any other number. The switch it was written for says `V1.4.0.5-VB`.
+`0x0276` and `0x0597` in one way, and everything else in another. The switch this firmware was written for says
+`V1.4.0.5-VB`. One without `-VB` has chip number `0x6000`, Realtek's RTL8367B generation. On any other number the
+firmware goes back to the bootloader. What is different on `0x6000`:
+
+- Netgear's firmware has no start values for it beyond the lights, so most of `docs/startup.md` is left out.
+- The reset button is bit 1 of the processor's own port at SFR `0x95`, with its direction at `0x93`.
+- The address table has 2048 entries and 64 more, instead of 4096 and 64, and its address is put together differently.
+- The meters for storm control count bits only, in steps of 8 kbit/s; `0x1440` does nothing. UniFi's limit in frames is
+  converted as if each had 250 bytes.
 
 Both bootloaders take their address for the upload page from the registers `0x1723` to `0x1728` when the firmware hands
 over to them: IP, netmask, gateway. The `-VB` one has no other source then, and sits at 0.0.0.0 without them. Started
@@ -81,6 +88,17 @@ A build with `EXTRA=-DPROBE` answers `GET /probe` with what it measured. On a sw
 - The port lights go off and on by force through `0x1B08` and `0x1B0A`. **The power light does not**: it stayed on with
   every light output of the chip forced off and on (`0x1B08` to `0x1B0D`), also with the unused ones enabled (`0x1B24`,
   `0x1B25`). Netgear's firmware shows no sign of controlling it either. The chip's other pins were not tried.
+
+On a switch without `-VB`, chip number `0x6000`:
+
+- It starts, gets an address by DHCP, is found by a Network application 10.6.109 and adopted. Restart, locate, the list
+  of devices at each port, and an update that keeps the adoption work.
+- 941 Mbit/s in both directions between two ports, with the data's checksums right. An egress limit of 50 Mbit/s gave 48.
+- A native VLAN, isolation, and switching a port off and on do what they should.
+- The reset button, held for 5 seconds, brings back the defaults.
+- Storm control: of 20000 broadcasts a second, a limit of 100 let 400 through with 64 bytes each and 18 with 1400, for
+  multicast the same. With `0x1440` set and 100 in the meter it was 1600 and 74, so the bit does nothing here.
+- Not tried: ports 2 to 4, storm control for unknown unicast, and the mirror port.
 
 ## Seen on the real switch, with Netgear's firmware
 

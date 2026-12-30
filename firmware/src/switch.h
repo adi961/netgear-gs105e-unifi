@@ -14,6 +14,7 @@ typedef struct {
     uint16_t speed;            // Mbit/s
 } link_t;
 
+extern __xdata bool old_chip;  // the one in switches without -VB: Realtek's RTL8367B generation
 bool switch_start(void);       // false: not the chip this firmware is for, and nothing was changed
 void port_link(uint8_t port, __xdata link_t *out);
 void port_counter(uint8_t port, uint8_t word, uint8_t words, __xdata uint16_t *out);     // 2 or 4 words, lowest first

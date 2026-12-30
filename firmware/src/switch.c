@@ -5,7 +5,12 @@
 // What Netgear's 1.6.0.25 writes when it starts, in its order; docs/startup.md says what was left out.
 static const __code uint16_t settings[][2] = {
     {0x1B26, 0x0003}, {0x1B00, 0x14F4}, {0x1B03, 0x0087}, {0x1B01, 0x0001},      // lights
-    {0x13C4, 0x00F5}, {0x13C3, 0x0000}, {0x1350, 0x0002}, {0x13A5, 0x0000}, {0x1D32, 0x0004}, {0x1D3F, 0x0100},
+    {0x13C4, 0x00F5}, {0x13C3, 0x0000}, {0x1350, 0x0002}, {0x13A5, 0x0000},
+};
+
+// Only for the newer chip: Netgear's firmware leaves the older one as it comes out of its reset.
+static const __code uint16_t new_chip_settings[][2] = {
+    {0x1D32, 0x0004}, {0x1D3F, 0x0100},
     {0x13EB, 0x15BB}, {0x1303, 0x06D6}, {0x1304, 0x0700}, {0x13E2, 0x003F}, {0x13F9, 0x0090},
     {0x121E, 0x03CA}, {0x1233, 0x0352}, {0x1237, 0x00A0}, {0x123A, 0x0030}, {0x1239, 0x0084}, {0x0301, 0x1000},
     {0x13C4, 0x1076},
@@ -27,6 +32,7 @@ static __xdata uint8_t rx_buffer[FRAME_MAX + 16];
 __xdata uint8_t tx_buffer[HEADER + FRAME_MAX + 8];
 __xdata uint8_t *__xdata rx_frame;
 __xdata uint8_t rx_port;
+__xdata bool old_chip;
 static __xdata uint8_t tx_sequence;
 
 static void write_all(const __code uint16_t (*list)[2], uint8_t n)
@@ -62,13 +68,18 @@ bool switch_start(void)
     put_hex(id >> 8);
     put_hex(id);
     put_char('\n');
-    if (id != 0x6367 && id != 0x0276 && id != 0x0597) return false;      // Netgear's code treats these three alike
+    old_chip = id == 0x6000;
+    if (!old_chip && id != 0x6367 && id != 0x0276 && id != 0x0597) return false;      // Netgear's code treats these three alike
     // Bits 4 to 6 choose the processor's clock; Netgear's code knows five. All times here are for 62.5 MHz.
     if ((reg_read(0x1336) & 0x70) != 0x40) put_text("the clock is not 62.5 MHz: time will run wrong\n");
 
     write_all(settings, sizeof settings / sizeof *settings);
-    reg_set(0x1D25, 0x0002);
-    reg_set(0x09DA, 0x0004);
+    if (old_chip) PIN_OUTPUT &= ~2;      // the reset button
+    else {
+        write_all(new_chip_settings, sizeof new_chip_settings / sizeof *new_chip_settings);
+        reg_set(0x1D25, 0x0002);
+        reg_set(0x09DA, 0x0004);
+    }
     nic_start();
 
     for (p = 0; p < PORTS; p++) reg_write(0x08A2 + p, 0x00BF);      // may send to ports 0 to 5 and 7
@@ -78,7 +89,7 @@ bool switch_start(void)
     reg_write(0x1D15, 0x0A69);
     for (p = 0; p < PORTS; p++) {
         reg_write(0x2000 + ((uint16_t)p << 5), 0x1940);
-        reg_write(0x2014 + ((uint16_t)p << 5), 0);
+        if (!old_chip) reg_write(0x2014 + ((uint16_t)p << 5), 0);
     }
     pause(2);
     return true;

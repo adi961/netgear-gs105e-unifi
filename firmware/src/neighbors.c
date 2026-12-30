@@ -54,7 +54,8 @@ void hosts_scan(uint8_t uplink)
         guard = 0;
         while ((status = reg_read(0x0502)) & 0x2000 && ++guard) {}
         if (!(status & 0x1000)) break;
-        v = (status & 0x07FF) | (status & 0x4000) >> 3 | (status & 0x0800) << 1;
+        if (old_chip) v = status & 0x0FFF;   // 2048 entries, and 64 more behind them
+        else v = (status & 0x07FF) | (status & 0x4000) >> 3 | (status & 0x0800) << 1;
         if (v < at) break;                   // begins again
         at = v + 1;
         time_poll();
@@ -71,7 +72,7 @@ void hosts_scan(uint8_t uplink)
             host(mac, v ? v : 1, port);
         }
         if (at_uplink == 255) at_uplink--;
-        if (at > 0x103F) break;
+        if (at > (old_chip ? 0x083F : 0x103F)) break;
     }
     for (i = 0; i < hosts_n;) {
         if (hosts[i].here) i++;
