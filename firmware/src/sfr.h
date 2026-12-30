@@ -15,6 +15,10 @@ __sfr __at(0xA5) REG_OUT_L;
 __sfr __at(0xA6) REG_IN_H;
 __sfr __at(0xA7) REG_IN_L;
 
+// Pins of the older chip
+__sfr __at(0x93) PIN_OUTPUT;   // a bit each, 0 is an input
+__sfr __at(0x95) PIN_IN;
+
 // Packets: moves 8-byte units between RAM and the switch
 __sfr __at(0xB3) NIC_RAM_L;
 __sfr __at(0xB4) NIC_RAM_H;

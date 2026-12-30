@@ -28,6 +28,7 @@ BUILD = pathlib.Path(os.environ.get("GS105E_BUILD", ROOT / "firmware/build"))
 DUMP = (ROOT / "vendor/fullflash.bin").read_bytes()
 NETGEAR = (ROOT / "vendor/GS105Ev2_V1.6.0.25.bin").read_bytes()
 OURS = (BUILD / "gs105e-unifi.bin").read_bytes()
+WITH_PAGE = (ROOT / "firmware/build-web/gs105e-unifi.bin").read_bytes()
 MAC = bytes.fromhex("020000000105")
 BOOTLOG = 0xFA000
 SERIAL = 0xFC006
@@ -128,7 +129,7 @@ def change(s, word, **headers):
 
 class Firmware(unittest.TestCase):
     def test_starts_and_answers(self):
-        with Switch(flash()) as s:
+        with Switch(flash(WITH_PAGE)) as s:
             s.up()
             code, body = s.http("GET", "/status")
             self.assertEqual(code, 200)
@@ -164,7 +165,7 @@ class Firmware(unittest.TestCase):
             self.assertIn(b"Loader Mode", s.http("GET", "/login.cgi")[1])
 
     def test_only_its_own_flash_changes(self):
-        before = flash()
+        before = flash(WITH_PAGE)
         with Switch(before) as s:
             s.up().http("GET", "/status")
             s.wait("guard: this start is good")
@@ -173,7 +174,7 @@ class Firmware(unittest.TestCase):
         self.assertTrue(all(BOOTLOG + 256 <= i < BOOTLOG + 300 for i in changed[1:]), changed)
 
     def test_restart_needs_the_header(self):
-        with Switch(flash()) as s:
+        with Switch(flash(WITH_PAGE)) as s:
             s.up()
             for path in ("/restart", "/bootloader"):
                 self.assertEqual(s.http("POST", path)[0], 403)
@@ -185,7 +186,7 @@ class Firmware(unittest.TestCase):
     def test_password(self):
         """Without a serial number there is no password at first, and nothing but setting one is possible."""
         long = "ä:" * 10 + "+/"                                       # 32 bytes
-        with Switch(flash(serial=b"")) as s:
+        with Switch(flash(WITH_PAGE, serial=b"")) as s:
             s.word = None
             s.up()
             self.assertEqual(s.http("GET", "/")[0], 200)
@@ -225,7 +226,7 @@ class Firmware(unittest.TestCase):
 
     def test_password_on_the_label(self):
         """With a serial number in the flash, where Netgear keeps it, its last six characters are the password."""
-        with Switch(flash(serial=b"3MX1234A56789\0")) as s:
+        with Switch(flash(WITH_PAGE, serial=b"3MX1234A56789\0")) as s:
             s.word = None
             s.up()
             for path in ("/", "/status"):
@@ -246,7 +247,7 @@ class Firmware(unittest.TestCase):
             self.assertNotIn("A56789", s.log())
 
     def test_requests_another_site_could_send(self):
-        with Switch(flash()) as s:
+        with Switch(flash(WITH_PAGE)) as s:
             s.up()
             # The header in the body, where any site's form can put it
             self.assertEqual(s.http("POST", "/restart", b"a=b\r\nX-GS105E: 1\r\n\r\n", {"Content-Type": "text/plain"})[0], 403)
@@ -259,7 +260,7 @@ class Firmware(unittest.TestCase):
     def test_without_a_dhcp_server_it_takes_the_address_on_the_label(self):
         os.environ["RTL51_NO_DHCP"] = "1"
         self.addCleanup(os.environ.pop, "RTL51_NO_DHCP")
-        with Switch(flash()) as s:
+        with Switch(flash(WITH_PAGE)) as s:
             s.wait("no dhcp server: 192.168.0.239")
             got = json.loads(s.http("GET", "/status")[1])
             self.assertEqual((got["ip"], got["dhcp"]), ("192.168.0.239", False))
@@ -300,7 +301,7 @@ class Firmware(unittest.TestCase):
             self.assertIn("failed starts before this one 04", s.log())
 
     def test_full_start_log(self):
-        f = bytearray(flash())
+        f = bytearray(flash(WITH_PAGE))
         f[BOOTLOG:BOOTLOG + 256] = bytes(256)
         with Switch(f) as s:
             s.up().http("GET", "/status")
@@ -317,7 +318,7 @@ class Firmware(unittest.TestCase):
 
     def test_there_and_back_through_the_bootloader(self):
         """Ours, then Netgear's through the bootloader's page: the way back for somebody who has had enough."""
-        with Switch(flash()) as s:
+        with Switch(flash(WITH_PAGE)) as s:
             s.up()
             self.assertEqual(s.http("POST", "/bootloader", headers={"X-GS105E": "1"})[0], 200)
             s.wait("loader start")
@@ -333,7 +334,7 @@ class Firmware(unittest.TestCase):
 
     def test_a_look_at_the_bootloader(self):
         """Without an upload the way back is a restart, and nothing is lost."""
-        with Switch(flash()) as s:
+        with Switch(flash(WITH_PAGE)) as s:
             s.up()
             self.assertEqual(change(s, "mine"), 200)
             s.word = "mine"
@@ -354,7 +355,7 @@ class Firmware(unittest.TestCase):
             # And an update of this firmware keeps the settings
             self.assertEqual(s.http("POST", "/bootloader", headers={"X-GS105E": "1"})[0], 200)
             s.wait("MAC:02.00.00.00.01.05", 2)
-            self.assertEqual(self.upload(s, OURS)[0], 200)
+            self.assertEqual(self.upload(s, WITH_PAGE)[0], 200)
             s.wait("dhcp: address", 3, 120)
             self.assertTrue(json.loads(s.http("GET", "/status")[1])["own_password"])
 
@@ -365,7 +366,7 @@ class Firmware(unittest.TestCase):
         with Switch(f) as s:
             s.wait("loader start")
             s.wait("MAC:02.00.00.00.01.05")
-            self.assertEqual(self.upload(s, OURS)[0], 200)
+            self.assertEqual(self.upload(s, WITH_PAGE)[0], 200)
             s.wait("dhcp: address", seconds=120)
             self.assertEqual(json.loads(s.http("GET", "/status")[1])["mac"], "02:00:00:00:01:05")
             s.wait("guard: this start is good")
@@ -378,9 +379,9 @@ class Slices(unittest.TestCase):
 
     def test_long_answers(self):
         with tempfile.TemporaryDirectory() as d:
-            subprocess.run(["make", "-C", ROOT / "firmware", f"B={d}", "EXTRA=-DMSS=200"], check=True, stdout=subprocess.DEVNULL)
+            subprocess.run(["make", "-C", ROOT / "firmware", f"B={d}", "EXTRA=-DMSS=200", "WEB=1"], check=True, stdout=subprocess.DEVNULL)
             small = (pathlib.Path(d) / "gs105e-unifi.bin").read_bytes()
-        with Switch(flash()) as s:
+        with Switch(flash(WITH_PAGE)) as s:
             want = s.up().http("GET", "/")[1]
         with Switch(flash(small)) as s:
             s.up()

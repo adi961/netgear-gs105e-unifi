@@ -39,7 +39,7 @@ all but one do not depend on the other side, so they are made beforehand:
 |---|---|---|
 | after the start: key, certificate, and the numbers for one connection | 720 million | 46 s |
 | after a connection: the numbers for the next | 360 million | 23 s |
-| while the controller waits: the shared secret, hashes, one signature | 130 million | 8 to 9 s, and up to 14 s when the page is loaded all the time |
+| while the controller waits: the shared secret, hashes, one signature | 130 million | 8 to 9 s, and up to 14 s when the network keeps it busy |
 
 `python3 tests/crypto.py speed` counts them. **These are estimates.** The emulator counts the processor's cycles as if
 every byte of code came at once; the real chip fetches code in its banks from the flash, and how much that costs was not
@@ -50,7 +50,7 @@ On a real switch the first announcement came about 60 seconds after the start, a
 after 10 seconds, twice in a row. So it is somewhat slower than the estimate, and fast enough.
 
 In between, the switch looks at the network about every 12 ms, so the page, DHCP and ping go on. An inform and a
-connection can overlap: the memory for TLS lies behind the part of the inform's buffer that is needed before an adoption.
+connection can overlap: the memory for TLS lies behind the part of the inform's buffer that is needed before an adoption. Until then informs leave out the devices at the ports.
 
 The arithmetic takes longer for some numbers than for others. Each secret number is used for one calculation while
 somebody can watch, or for none; the certificate's key is used in multiplications only that take the same time or very

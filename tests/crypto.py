@@ -156,6 +156,9 @@ def test_gcm(m, lengths):
             assert m.call("gcm_seal", plain + bytes(16), word(n))[1] == want, n
             start()
             assert m.call("gcm_open", want, word(n)) == [1, plain + want[n:]], n
+            start()
+            pieces = [m.call("gcm_piece", want[at:min(at + 16, n)], byte(min(16, n - at)))[1] for at in range(0, n, 16)]
+            assert b"".join(pieces) == plain and m.call("gcm_right", want[n:], word(n))[0] == 1, n
             for at in {0, n // 2, n + 15}:
                 bad = bytearray(want)
                 bad[at] ^= 1 << random.randrange(8)

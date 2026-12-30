@@ -1,7 +1,8 @@
-// What the firmware's modules under test need around them on a PC: field.asm's arithmetic the slow way, and a network that
+// What the firmware's modules under test need around them on a PC: what is in assembler the slow way, and a network that
 // is two buffers. See tests/crypto.py.
 #include <string.h>
 #include <sys/random.h>
+#include "gcm.h"
 #include "hw.h"
 #include "lent.h"
 #include "net.h"
@@ -9,7 +10,7 @@
 
 lent_t lent;
 settings_t settings;
-uint8_t inform_buffer[INFORM_SIZE + 1];
+uint8_t inform_buffer[INFORM_SIZE];
 uint32_t uptime;
 
 void time_poll(void) {}
@@ -136,4 +137,37 @@ void sha_block(hash_t *hash)
         v[0] = one + two;
     }
     for (int i = 0; i < 8; i++) hash->state[i] += v[i];
+}
+
+// --- cipher.asm ---
+
+static uint8_t twice(uint8_t a) { return a << 1 ^ (a & 0x80 ? 0x1B : 0); }
+
+void aes_xor(uint8_t *data)
+{
+    uint8_t s[16], t[16];
+    for (int i = 0; i < 16; i++) s[i] = gcm_counter[i] ^ gcm_keys[i];
+    for (int round = 1; round <= 10; round++) {
+        for (int i = 0; i < 16; i++) t[i] = sbox[s[(i + 4 * (i & 3)) & 15]];
+        for (int i = 0; i < 16; i++) {
+            const uint8_t *c = t + (i & 12);
+            uint8_t mixed = t[i] ^ c[0] ^ c[1] ^ c[2] ^ c[3] ^ twice(t[i] ^ c[(i + 1) & 3]);
+            s[i] = (round < 10 ? mixed : t[i]) ^ gcm_keys[16 * round + i];
+        }
+    }
+    for (int i = 0; i < 16; i++) data[i] ^= s[i];
+}
+
+void hash_add(const uint8_t *data)
+{
+    uint8_t v[16], z[16] = {0};                  // gcm_multiples[8] is the hash key itself
+    memcpy(v, gcm_multiples[8], 16);
+    for (int i = 0; i < 128; i++) {
+        if ((gcm_hash[i >> 3] ^ data[i >> 3]) << (i & 7) & 0x80)
+            for (int k = 0; k < 16; k++) z[k] ^= v[k];
+        uint8_t carry = v[15] & 1;
+        for (int k = 15; k; k--) v[k] = v[k] >> 1 | v[k - 1] << 7;
+        v[0] = v[0] >> 1 ^ (carry ? 0xE1 : 0);
+    }
+    memcpy(gcm_hash, z, 16);
 }

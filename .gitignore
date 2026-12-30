@@ -3,6 +3,7 @@ vendor/
 *.bin
 *.log
 build/
+build-web/
 toolchain/
 .cache/
 __pycache__/
