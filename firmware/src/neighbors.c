@@ -27,6 +27,7 @@ static void host(const __xdata uint8_t *mac, uint16_t vlan, uint8_t port)
 {
     __xdata host_t *h = hosts;
     uint8_t i;
+    if (mac[0] == (my_mac[0] ^ 2) && !memcmp(mac + 1, my_mac + 1, 5)) return;      // see frame_send_far()
     for (i = 0; i < hosts_n; i++, h++)
         if (h->mac[5] == mac[5] && h->vlan == vlan && !memcmp(h->mac, mac, 6)) break;
     if (i == HOSTS) return;
@@ -54,7 +55,8 @@ void hosts_scan(uint8_t uplink)
         guard = 0;
         while ((status = reg_read(0x0502)) & 0x2000 && ++guard) {}
         if (!(status & 0x1000)) break;
-        v = (status & 0x07FF) | (status & 0x4000) >> 3 | (status & 0x0800) << 1;
+        if (old_chip) v = status & 0x0FFF;   // 2048 entries, and 64 more behind them
+        else v = (status & 0x07FF) | (status & 0x4000) >> 3 | (status & 0x0800) << 1;
         if (v < at) break;                   // begins again
         at = v + 1;
         time_poll();
@@ -68,10 +70,10 @@ void hosts_scan(uint8_t uplink)
                 mac[(i << 1) + 1] = v;
             }
             v = reg_read(0x0523) & 0x0FFF;
-            host(mac, v ? v : 1, port);
+            if (mac[0] | mac[1] | mac[2] | mac[3] | mac[4] | mac[5]) host(mac, v ? v : 1, port);    // else learned from a broken packet
         }
         if (at_uplink == 255) at_uplink--;
-        if (at > 0x103F) break;
+        if (at > (old_chip ? 0x083F : 0x103F)) break;
     }
     for (i = 0; i < hosts_n;) {
         if (hosts[i].here) i++;
@@ -128,6 +130,7 @@ static void lldp_send(uint8_t port)
 {
     memcpy(tx_frame, lldp_mac, 6);
     memcpy(tx_frame + 6, my_mac, 6);
+    tx_frame[6] ^= 2;                        // see frame_send_far()
     // The chip's tag: out of this port whatever the tables say, no VLAN tag added, nothing learned from it
     put16(tx_frame + 12, 0x8899);
     put16(tx_frame + 14, 0x0400);

@@ -3,7 +3,7 @@
 #include "hw.h"
 #include "net.h"
 
-static const __code uint8_t sbox[256] = {
+const __code uint8_t sbox[256] = {
     0x63, 0x7C, 0x77, 0x7B, 0xF2, 0x6B, 0x6F, 0xC5, 0x30, 0x01, 0x67, 0x2B, 0xFE, 0xD7, 0xAB, 0x76,
     0xCA, 0x82, 0xC9, 0x7D, 0xFA, 0x59, 0x47, 0xF0, 0xAD, 0xD4, 0xA2, 0xAF, 0x9C, 0xA4, 0x72, 0xC0,
     0xB7, 0xFD, 0x93, 0x26, 0x36, 0x3F, 0xF7, 0xCC, 0x34, 0xA5, 0xE5, 0xF1, 0x71, 0xD8, 0x31, 0x15,
@@ -22,9 +22,14 @@ static const __code uint8_t sbox[256] = {
     0x8C, 0xA1, 0x89, 0x0D, 0xBF, 0xE6, 0x42, 0x68, 0x41, 0x99, 0x2D, 0x0F, 0xB0, 0x54, 0xBB, 0x16,
 };
 
-static __xdata uint8_t round_keys[176];
-static __xdata uint8_t block[16], counter[16], hash[16], first[16];
-static __xdata uint8_t multiples[16][16];     // of the hash key, by 4 bits
+// For cipher.asm
+__xdata uint8_t gcm_keys[176], gcm_counter[16], gcm_hash[16];
+__xdata uint8_t gcm_multiples[16][16];        // of the hash key, by 4 bits
+#define round_keys gcm_keys
+#define counter gcm_counter
+#define hash gcm_hash
+#define multiples gcm_multiples
+static __xdata uint8_t block[16], first[16];
 static __xdata uint8_t header_len;
 
 static __xdata bool sealing;
@@ -60,38 +65,7 @@ static void aes_key(const __xdata uint8_t *key)
     }
 }
 
-static uint8_t twice(uint8_t a) { return a & 0x80 ? a << 1 ^ 0x1B : a << 1; }
-
-// Encrypts `block`.
-static void aes_block(void)
-{
-    uint8_t s[16];
-    uint8_t i, round, a, b, c, d, all;
-    const __xdata uint8_t *k = round_keys;
-    for (i = 0; i < 16; i++) s[i] = block[i] ^ *k++;
-    for (round = 10; round; round--) {
-        for (i = 0; i < 16; i++) s[i] = sbox[s[i]];
-        a = s[1]; s[1] = s[5]; s[5] = s[9]; s[9] = s[13]; s[13] = a;
-        a = s[2]; s[2] = s[10]; s[10] = a;
-        a = s[6]; s[6] = s[14]; s[14] = a;
-        a = s[15]; s[15] = s[11]; s[11] = s[7]; s[7] = s[3]; s[3] = a;
-        if (round != 1)
-            for (i = 0; i < 16; i += 4) {
-                a = s[i]; b = s[i + 1]; c = s[i + 2]; d = s[i + 3];
-                all = a ^ b ^ c ^ d;
-                s[i] = a ^ all ^ twice(a ^ b);
-                s[i + 1] = b ^ all ^ twice(b ^ c);
-                s[i + 2] = c ^ all ^ twice(c ^ d);
-                s[i + 3] = d ^ all ^ twice(d ^ a);
-            }
-        for (i = 0; i < 16; i++) s[i] ^= *k++;
-    }
-    for (i = 0; i < 16; i++) block[i] = s[i];
-}
-
 // --- GHASH ---
-
-static const __code uint16_t reduce[16] = {0x0000, 0x1C20, 0x3840, 0x2460, 0x7080, 0x6CA0, 0x48C0, 0x54E0, 0xE100, 0xFD20, 0xD940, 0xC560, 0x9180, 0x8DA0, 0xA9C0, 0xB5E0};
 
 static void hash_key(void) __reentrant
 {
@@ -99,9 +73,8 @@ static void hash_key(void) __reentrant
     __xdata uint8_t *to;
     const __xdata uint8_t *from;
     memset(multiples, 0, sizeof multiples);
-    memset(block, 0, 16);
-    aes_block();
-    memcpy(multiples[8], block, 16);        // bit 3 is the lowest power
+    memset(counter, 0, 16);
+    aes_xor(multiples[8]);                  // bit 3 is the lowest power
     for (i = 4; i; i >>= 1) {
         carry = 0;
         for (k = 0; k < 16; k++) {
@@ -121,49 +94,28 @@ static void hash_key(void) __reentrant
     }
 }
 
-static void hash_multiply(void)
-{
-    uint8_t z[16];
-    uint8_t i, k, n, out;
-    for (k = 0; k < 16; k++) z[k] = 0;
-    for (i = 32; i--;) {
-        const __xdata uint8_t *m;
-        if (i != 31) {                      // z times x^4
-            uint16_t r;
-            out = z[15] & 15;
-            for (k = 15; k; k--) z[k] = z[k] >> 4 | z[k - 1] << 4;
-            z[0] >>= 4;
-            r = reduce[out];
-            z[0] ^= r >> 8;
-            z[1] ^= (uint8_t)r;
-        }
-        n = hash[i >> 1];
-        m = multiples[i & 1 ? n & 15 : n >> 4];
-        for (k = 0; k < 16; k++) z[k] ^= *m++;
-    }
-    for (k = 0; k < 16; k++) hash[k] = z[k];
-}
-
 static void hash_data(const __xdata uint8_t *p, uint16_t len)
 {
-    uint8_t i, n;
-    while (len) {
-        n = len < 16 ? (uint8_t)len : 16;
-        for (i = 0; i < n; i++) hash[i] ^= *p++;
-        hash_multiply();
+    for (; len >= 16; len -= 16) {
+        hash_add(p);
+        p += 16;
         breathe();
-        len -= n;
     }
+    if (!len) return;
+    memset(block, 0, 16);
+    memcpy(block, p, len);
+    hash_add(block);
 }
 
 static void hash_lengths(uint8_t header, uint16_t len)
 {
-    hash[6] ^= header >> 5;
-    hash[7] ^= header << 3;
-    hash[13] ^= len >> 13;
-    hash[14] ^= (uint8_t)(len >> 5);
-    hash[15] ^= (uint8_t)(len << 3);
-    hash_multiply();
+    memset(block, 0, 16);
+    block[6] = header >> 5;
+    block[7] = header << 3;
+    block[13] = len >> 13;
+    block[14] = (uint8_t)(len >> 5);
+    block[15] = (uint8_t)(len << 3);
+    hash_add(block);
 }
 
 // --- GCM ---
@@ -190,25 +142,25 @@ void gcm_start(const __xdata uint8_t *key, const __xdata uint8_t *iv, uint8_t iv
         hash_lengths(0, iv_len);
         memcpy(counter, hash, 16);
     }
-    memcpy(block, counter, 16);
-    aes_block();
-    memcpy(first, block, 16);
+    memset(first, 0, 16);
+    aes_xor(first);
     memset(hash, 0, 16);
     hash_data(header, len);
 }
 
 static void crypt(__xdata uint8_t *p, uint16_t len)
 {
-    uint8_t i, n;
-    while (len) {
+    for (; len >= 16; len -= 16) {
         count();
-        memcpy(block, counter, 16);
-        aes_block();
-        n = len < 16 ? (uint8_t)len : 16;
-        for (i = 0; i < n; i++) *p++ ^= block[i];
+        aes_xor(p);
+        p += 16;
         breathe();
-        len -= n;
     }
+    if (!len) return;
+    count();
+    memcpy(block, p, len);
+    aes_xor(block);
+    memcpy(p, block, len);
 }
 
 void gcm_seal(__xdata uint8_t *data, uint16_t len)
@@ -223,14 +175,24 @@ void gcm_seal(__xdata uint8_t *data, uint16_t len)
     for (i = 0; i < 16; i++) *data++ = hash[i] ^ first[i];
 }
 
-bool gcm_open(__xdata uint8_t *data, uint16_t len)
+bool gcm_right(const __xdata uint8_t *tag, uint16_t len)
 {
     uint8_t i, wrong = 0;
-    const __xdata uint8_t *tag = data + len;
-    hash_data(data, len);
     hash_lengths(header_len, len);
     for (i = 0; i < 16; i++) wrong |= *tag++ ^ hash[i] ^ first[i];
-    if (wrong) return false;
+    return !wrong;
+}
+
+void gcm_piece(__xdata uint8_t *data, uint8_t len)
+{
+    hash_data(data, len);
+    crypt(data, len);
+}
+
+bool gcm_open(__xdata uint8_t *data, uint16_t len)
+{
+    hash_data(data, len);
+    if (!gcm_right(data + len, len)) return false;
     crypt(data, len);
     return true;
 }

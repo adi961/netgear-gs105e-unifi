@@ -2,17 +2,17 @@
 #include "client.h"
 #include "guard.h"
 #include "hw.h"
+#include "inform.h"
 #include "net.h"
 #include "switch.h"
 
 __xdata uint8_t client_state, client_port_in;
-__xdata uint16_t client_got, client_local;
+__xdata uint16_t client_local;
 
 static __xdata uint8_t to_ip[4], hop[4], to_mac[6], tries;
-static __xdata uint16_t to_port, left, segment, mss, window, sent_at, answer_size;
+static __xdata uint16_t to_port, left, segment, mss, window, sent_at;
 static __xdata uint32_t seq, expected, deadline;
 static const __xdata uint8_t *__xdata data;
-static __xdata uint8_t *__xdata answer;
 
 #define WINDOW 2920
 
@@ -57,16 +57,13 @@ static void enter(uint8_t state)
     if (state < CLIENT_RECEIVE) push();
 }
 
-void client_start(const __xdata uint8_t *ip, uint16_t port, const __xdata uint8_t *d, uint16_t len, __xdata uint8_t *a, uint16_t size)
+void client_start(const __xdata uint8_t *ip, uint16_t port, const __xdata uint8_t *d, uint16_t len)
 {
     memcpy(to_ip, ip, 4);
     net_hop(ip, hop);
     to_port = port;
     data = d;
     left = len;
-    answer = a;
-    answer_size = size;
-    client_got = 0;
     client_local = 0xC000 | ((client_local + 1 + ticks) & 0x3FFF);
     seq = get32(entropy);
     expected = 0;
@@ -145,14 +142,7 @@ void client_in(uint16_t len)
         send(ACK, 0);
         return;
     }
-    if (n > answer_size - client_got) {
-        put_text("client: answer too long\n");
-        send(RST | ACK, 0);
-        client_state = CLIENT_FAILED;
-        return;
-    }
-    memcpy(answer + client_got, t + header, n);
-    client_got += n;
+    if (n) inform_data(t + header, n);
     expected += n;
     if (flags & FIN) {
         expected++;
