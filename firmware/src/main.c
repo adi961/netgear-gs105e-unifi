@@ -3,6 +3,8 @@
 #include <string.h>
 #include "hw.h"
 #include "inform.h"
+#include "lag.h"
+#include "loops.h"
 #include "net.h"
 #include "settings.h"
 #include "switch.h"
@@ -68,5 +70,7 @@ void main(void)
         inform_poll();
         button_poll();
         guard_poll();
+        loops_poll();
+        lag_poll();
     }
 }

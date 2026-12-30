@@ -16,7 +16,7 @@ import time
 TESTS = pathlib.Path(__file__).resolve().parent
 VB = {"GS105E_LOADER": str(TESTS.parent / "vendor/GS105Ev2_loader_V1.4.0.5-VB.bin")}
 JOBS = int(os.environ.get("JOBS", 0)) or max(1, (os.cpu_count() or 1) // 2)      # more, and they get too slow for what they wait for
-LONG = "locks_it_out", "port_settings", "lost_packets", "fixed_address", "without_network"      # first, so they are not what is left at the end
+LONG = "locks_it_out", "spanning_tree", "port_settings", "lost_packets", "fixed_address", "without_network"      # first, so they are not what is left at the end
 
 
 def names(file):
@@ -34,8 +34,10 @@ def run(job):
     return label, r.returncode, r.stdout
 
 
-jobs = [(f"unifi {n}", "unifi.py", n, {}) for n in names("unifi.py")]
-for kind, more in (("VA", {}), ("VB", VB)):
+OLD_CHIP = {"RTL51_CHIPID": "0x6000"}
+jobs = []
+for kind, unifi, more in (("VA", OLD_CHIP, OLD_CHIP), ("VB", {}, VB)):
+    jobs += [(f"unifi {n}, chip {kind}", "unifi.py", n, unifi) for n in names("unifi.py")]
     jobs += [(f"emulator {n}, bootloader {kind}", "emulator.py", n, more) for n in names("emulator.py")]
 jobs.append(("crypto", "crypto.py", None, {}))
 jobs = [j for j in jobs if len(sys.argv) < 2 or any(w in j[0] for w in sys.argv[1:])]

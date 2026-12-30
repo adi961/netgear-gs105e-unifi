@@ -11,22 +11,30 @@ USW Flex Mini. No bridge, no container, no cloud: the switch speaks UniFi's prot
 
 - Up to 32 networks; native and tagged VLANs for each port; management VLAN
 - Port off, speed and duplex, flow control, isolation, egress limit, storm control, one mirror port
+- Spanning tree, RSTP and STP: of several ways to the same place one is used and the others wait. Off at single ports,
+  priority as in UniFi
+- Loop protection: a port with a loop behind it is switched off, UniFi warns, and its button "Re-enable" brings it back
+- Aggregation with LACP: one group, of ports 1 to 4; port 5 can only stand by for them
+- Of a setting it cannot do for a port only that is left out, and its page says so. With impossible VLANs or addresses
+  the whole config is refused
 - Traffic, errors, link state, and the devices at each port (up to 64, 16 of them at the uplink)
 - DHCP or a fixed address, name, locate, restart, forget; LLDP in both directions
 - Port lights off; they still come on for locate, and for 20 seconds when something is plugged in. The power light
   cannot be switched off
 - A config that cuts the switch off from its controller is undone after 150 seconds
+- What is changed in UniFi arrives within about a second: the controller wakes the switch as it does with its own
 - A small web page with port state, controller address, password, and a way back to Netgear's firmware
 
-Not supported: spanning tree and IGMP snooping (a Flex Mini has neither), firmware updates from UniFi (the command is
-ignored), SSH, HTTPS for the page or for reporting to the controller. Jumbo frames always pass, whatever the controller says.
+Not supported: IGMP snooping (a Flex Mini has none either), firmware updates from UniFi (the command is ignored), SSH,
+HTTPS for the page or for reporting to the controller. Jumbo frames always pass, whatever the controller says.
 
 ## Is my switch supported?
 
 It has to be a **GS105Ev2**. Other models, also similar ones such as the GS105E v1 or GS108E, are not supported.
 
-There are two kinds with different bootloaders. Netgear's page shows the bootloader version. Supported is the kind whose
-version ends in `-VB` (`V1.4.0.5-VB`). On a chip it does not know the firmware goes back to the bootloader.
+There are two kinds with different chips and bootloaders, and both are supported. Netgear's page shows the bootloader
+version: `V1.4.0.5-VB` is the newer kind, `V1.4.0.5` the older. Storm control is only approximate on the older one: its
+chip counts bits, not frames. On a chip it does not know the firmware goes back to the bootloader.
 
 ## Installing
 

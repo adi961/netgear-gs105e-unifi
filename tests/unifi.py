@@ -47,6 +47,7 @@ from emulator import LABEL, Switch, change, flash, login  # noqa: E402
 from port22 import Announcements, hangs_up, knock, order  # noqa: E402
 
 DEFAULT = bytes.fromhex("ba86f2bbe107c7c57eb5f2690775c712")
+OLD_CHIP = "RTL51_CHIPID" in os.environ         # the one in switches marked VA
 KEY = bytes.fromhex("6b2e1f0c9d8a7b6c5d4e3f2a1b0c9d8e")
 SETTINGS = 0xF8000
 
@@ -56,7 +57,7 @@ class Controller:
         self.key, self.adopt, self.queue, self.informs, self.ivs, self.last = None, False, [], [], set(), b""
         self.errors = []                 # what was wrong with packets; the test looks at the end
         self.clock = 1797813601677
-        self.replay = None
+        self.replay, self.noop, self.damage = None, 5, None
         outer = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -105,7 +106,7 @@ class Controller:
             return 404, b""
         if self.replay:
             return self.seal(packet, key, self.replay)
-        return self.seal(packet, key, self.queue.pop(0) if self.queue else {"_type": "noop", "interval": 5})
+        return self.seal(packet, key, self.queue.pop(0) if self.queue else {"_type": "noop", "interval": self.noop})
 
     def setparam(self, version, extra="", **more):
         self.clock += 1000
@@ -120,7 +121,10 @@ class Controller:
         text = json.dumps(message).encode()
         iv = os.urandom(16)
         head = packet[:14] + b"\0\x09" + iv + (1).to_bytes(4) + (len(text) + 16).to_bytes(4)
-        return 200, head + AESGCM(key).encrypt(iv, text, head)
+        sealed = head + AESGCM(key).encrypt(iv, text, head)
+        if self.damage:
+            sealed, self.damage = self.damage(sealed), None
+        return 200, sealed
 
     def until(self, what, check, seconds=60):
         end = time.monotonic() + seconds
@@ -307,6 +311,7 @@ class Adoption(unittest.TestCase):
             said = self.adopt(s)
             self.assertEqual((said["mac"], said["default"], said["ip"], said["inform_url"]),
                              ("02:00:00:00:01:05", False, "192.168.0.239", "http://192.168.0.10:8080/inform"))
+            self.assertEqual(said["switch_caps"]["feature_caps"], 1056876)
             self.assertEqual([p["up"] for p in said["port_table"]], [True] * 5)
             self.assertEqual([p["is_uplink"] for p in said["port_table"]], [False, True, False, False, False])
             self.assertGreater(said["port_table"][1]["rx_bytes"], 1000)
@@ -456,11 +461,15 @@ switch.port.4.stormctrl.ucast=9000
             self.assertEqual(r[0x2084], 0x0DE1)
             limits = [r[0x38C + 2 * p] | r[0x38D + 2 * p] << 16 for p in range(5)]
             self.assertEqual(limits, [0x1FFFF, 0x1FFFF, 6250, 1, 0x1FFFF])
+            if OLD_CHIP:                 # what Netgear's firmware writes on the newer one only
+                only_new = {0x301, 0x9DA, 0x121E, 0x1233, 0x1237, 0x1239, 0x123A, 0x1303, 0x1304, 0x13E2, 0x13EB, 0x13F9, 0x1440, 0x1441, 0x1D25, 0x1D32, 0x1D3F, 0x2014, 0x2034, 0x2054, 0x2074, 0x2094}
+                done = list(trace.writes())
+                self.assertEqual(only_new & {a for a, _ in done[done.index((0x13C2, 0)):]}, set())
             # Port 3: broadcast by meter 20, 100 frames. Port 4: multicast, known or not, by 25 and 26, unknown unicast by 27
             self.assertEqual([r.get(x, 0) for x in (0xA40, 0xA41, 0xA43, 0xA42)], [4, 8, 8, 8])
             self.assertEqual((r[0xA45] & 0xFF, r[0xA4D] >> 8, r[0xA5D] >> 8, r[0xA55] >> 8), (20, 25, 26, 27))
-            self.assertEqual([r[0x1400 + 2 * m] for m in (20, 25, 26, 27)], [100, 200, 200, 0x1FFF])
-            self.assertEqual(r[0x1441], 1 << 4 | 7 << 9)
+            self.assertEqual([r[0x1400 + 2 * m] for m in (20, 25, 26, 27)], [25, 50, 50, 2250] if OLD_CHIP else [100, 200, 200, 0x1FFF])
+            self.assertEqual(r.get(0x1441, 0), 0 if OLD_CHIP else 1 << 4 | 7 << 9)
 
             set_ports("3", "switch.port.3.isolation=enabled\nswitch.port.4.isolation=enabled\n")
             self.assertEqual(reach(a, b"alone"), [None, 0])
@@ -481,19 +490,30 @@ switch.port.4.stormctrl.ucast=9000
             now = set_ports("5", "")                             # and all of it back
             self.assertEqual([(p["speed"], p["full_duplex"], p["autoneg"]) for p in now], [(1000, True, True)] * 5)
             self.assertEqual([reach(p, b"plain %d" % p.n) for p in ports], [[0, 0]] * 3)
-            # Asked for what it cannot do, it changes nothing and does not say it did
+            # Of what it cannot do only that is left out: port 3 is switched off all the same. Its page tells
+            for n, (lines, why, port) in enumerate((
+                ("switch.port.4.opmode=mirror\nswitch.port.4.mirror_port=4\n", "this mirror", 4),
+                ("switch.port.4.opmode=mirror\nswitch.port.4.mirror_port=1\nswitch.port.5.opmode=mirror\nswitch.port.5.mirror_port=1\n", "a second mirror", 5),
+                ("switch.port.5.opmode=aggregate\nswitch.port.5.lag=2\n", "a second aggregation", 5),
+                ("switch.port.4.autoneg=disabled\nswitch.port.4.speed=2500\n", "this speed", 4),
+                ("switch.port.4.stormctrl.type=level\nswitch.port.4.stormctrl.bcast=10\n", "storm control in percent", 4),
+            ), 6):
+                now = set_ports(f"{n:x}", "switch.port.3.status=disabled\n" + lines)
+                s.wait(f"port {port:02x} goes without {why}")
+                self.assertFalse(now[2]["enable"])
+                self.assertEqual([p["op_mode"] for p in now], ["switch"] * 3 + ["mirror" if n == 7 else "switch", "switch"])
+                self.assertEqual([p.get("left_out", False) for p in json.loads(s.http("GET", "/status")[1])["ports"]], [p == port for p in range(1, 6)])
+            self.assertEqual(trace.registers().get(0x0A40, 0), 0)
+            self.assertTrue(set_ports("b", "")[2]["enable"])
+            self.assertFalse(any("left_out" in p for p in json.loads(s.http("GET", "/status")[1])["ports"]))
+            # With VLANs or an address that make no sense it changes nothing, and does not say it did
             for n, (lines, why) in enumerate({
-                "switch.port.4.opmode=mirror\nswitch.port.4.mirror_port=4\n": "this mirror",
-                "switch.port.4.opmode=mirror\n": "this mirror",
-                "switch.port.4.opmode=mirror\nswitch.port.4.mirror_port=1\nswitch.port.5.opmode=mirror\nswitch.port.5.mirror_port=1\n": "two mirrors",
-                "switch.port.4.opmode=aggregate\n": "aggregation",
-                "switch.port.4.autoneg=disabled\nswitch.port.4.speed=2500\n": "this speed",
                 "switch.port.4.pvid=5000\n": "this native VLAN",
                 "switch.managementvlan=7\n": "without the management VLAN",
             }.items()):
                 c.queue.append(c.setparam(f"{n:x}bad".rjust(16, "0"), system_cfg=VLANS_PLAIN + lines))
-                s.wait(f"cannot do {why}", 2 if n == 1 else 1)
-                self.assertEqual(c.until("an inform", lambda _, m: True)["cfgversion"], "5" * 16)
+                s.wait(f"cannot do {why}")
+                self.assertEqual(c.until("an inform", lambda _, m: True)["cfgversion"], "b" * 16)
 
     def test_lights(self):
         self.told()
@@ -541,6 +561,358 @@ switch.port.4.stormctrl.ucast=9000
                 time.sleep(0.3)
             self.assertGreater(uptime() - began, 8)
 
+    def test_loop_protection(self):
+        self.told()
+        c = self.c
+        a, b, d = ports = [Port(n) for n in (3, 4, 5)]
+        self.addCleanup(lambda: [p.s.close() for p in ports])
+        cables = {}                                           # what comes out of the one goes into the other
+
+        def carry(p):
+            while p.s.fileno() >= 0:
+                try:
+                    frame = p.s.recv(2000)
+                except OSError:
+                    return
+                if p in cables:
+                    cables[p].raw(frame)
+
+        for p in ports:
+            threading.Thread(target=carry, args=(p,), daemon=True).start()
+        off = lambda m: [p["port_idx"] for p in m["port_table"] if p.get("error_disabled")]  # noqa: E731
+        up = lambda m: [p["up"] for p in m["port_table"]]  # noqa: E731
+        with Switch(flash()) as s:
+            self.adopt(s)
+            c.queue.append(c.setparam("2" * 16, system_cfg=VLANS + "switch.port.3.keepalive=enabled\nswitch.port.4.keepalive=enabled\n"))
+            c.until("protection", lambda _, m: m["cfgversion"] == "2" * 16)
+            s.wait("the new network works")
+            time.sleep(15)
+            self.assertNotIn("loop:", s.log())
+            cables[d] = d                                     # not protected
+            time.sleep(10)
+            self.assertNotIn("loop:", s.log())
+            cables.clear()
+            cables[a], cables[b] = b, a
+            said = c.until("a port off", lambda _, m: off(m))
+            self.assertEqual((off(said), up(said)), ([4], [True, True, True, False, True]))
+            time.sleep(15)                                    # one of the two is enough
+            said = c.until("an inform", lambda _, m: True)
+            self.assertEqual(off(said), [4])
+            # A new config leaves it off
+            c.queue.append(c.setparam("3" * 16, system_cfg=VLANS_PLAIN + "switch.port.4.keepalive=enabled\n"))
+            self.assertEqual(off(c.until("the config", lambda _, m: m["cfgversion"] == "3" * 16)), [4])
+            # On again by hand: found again with the cable still in, else it stays on
+            c.queue.append(c.message("cmd", cmd="port-recovery", port=4))
+            c.until("the port on", lambda _, m: up(m)[3] and not off(m))
+            cables.clear()
+            cables[b] = b
+            c.until("a port off", lambda _, m: off(m) == [4])
+            cables.clear()
+            c.queue.append(c.message("cmd", cmd="port-recovery", port=4))
+            c.until("the port on", lambda _, m: up(m)[3] and not off(m))
+            time.sleep(20)
+            self.assertEqual(off(c.until("an inform", lambda _, m: True)), [])
+            # Without the protection nothing is off for it
+            cables[b] = b
+            c.until("a port off", lambda _, m: off(m) == [4])
+            c.queue.append(c.setparam("4" * 16, system_cfg=VLANS_PLAIN))
+            self.assertEqual(off(c.until("the config", lambda _, m: m["cfgversion"] == "4" * 16)), [])
+
+    def test_a_loop_that_only_the_storm_tells(self):
+        """With a switch in between that keeps our packets; and somebody who just sends a lot is no loop."""
+        self.told()
+        c = self.c
+        with tempfile.TemporaryDirectory() as t:
+            subprocess.run(["make", "-C", ROOT / "firmware", f"B={t}", "EXTRA=-DSTORM=30"], check=True, stdout=subprocess.DEVNULL)
+            quick = (pathlib.Path(t) / "gs105e-unifi.bin").read_bytes()
+        a, b, d = ports = [Port(n) for n in (3, 4, 5)]
+        self.addCleanup(lambda: [p.s.close() for p in ports])
+        cables = {}
+
+        def carry(p):
+            while p.s.fileno() >= 0:
+                try:
+                    frame = p.s.recv(2000)
+                except OSError:
+                    return
+                if p in cables and frame[:5] != b"\1\x80\xc2\0\0":
+                    cables[p].raw(frame)
+
+        def talk():
+            while a.s.fileno() >= 0:
+                a.send(b"hello")
+                for _ in range(flood):
+                    b.send(b"a lot")
+                time.sleep(0.2)
+
+        flood = 0
+        for p in ports:
+            threading.Thread(target=carry, args=(p,), daemon=True).start()
+        off = lambda m: [p["port_idx"] for p in m["port_table"] if p.get("error_disabled")]  # noqa: E731
+        with Switch(flash(quick)) as s:
+            self.adopt(s)
+            c.queue.append(c.setparam("2" * 16, system_cfg=VLANS_PLAIN + "switch.port.4.keepalive=enabled\nswitch.port.5.keepalive=enabled\n"))
+            s.wait("the new network works")
+            threading.Thread(target=talk, daemon=True).start()
+            flood = 30
+            s.wait("loop: storm at ports 08")
+            time.sleep(20)
+            self.assertEqual(s.log().count("loop: storm"), 1)
+            self.assertNotIn("port off", s.log().split("loop: storm")[1])
+            flood = 0
+            time.sleep(50)                                    # until it looks again
+            cables[b], cables[d] = d, b
+            s.wait("loop: port off 05", seconds=60)
+            self.assertEqual(off(c.until("a port off", lambda _, m: off(m))), [5])
+
+    def test_uplink_with_the_address_taken_twice(self):
+        self.told()
+        c = self.c
+        a = Port(3)
+        self.addCleanup(a.s.close)
+        us, there = bytes.fromhex("020000000105"), bytes([192, 168, 0, 10])
+        with Switch(flash()) as s:
+            self.adopt(s)
+            c.until("an inform", lambda _, m: True)
+            end = time.monotonic() + 150
+            while "inform: no answer" not in s.log():         # somebody else says to have the controller's address
+                self.assertLess(time.monotonic(), end)
+                a.raw(us + a.mac + b"\x08\x06\0\1\x08\0\6\4\0\2" + a.mac + there + us + bytes([192, 168, 0, 239]))
+                time.sleep(0.002)
+            said = c.until("an inform", lambda _, m: True)
+            self.assertEqual([p["port_idx"] for p in said["port_table"] if p["is_uplink"]], [2])
+
+    def test_spanning_tree(self):
+        """Against Python's side of the protocol: a better root, a second way to it, one who only knows STP, and a cable
+        from one port to another."""
+        self.told()
+        c = self.c
+        a, b, d = ports = [Port(n) for n in (3, 4, 5)]
+        self.addCleanup(lambda: [p.s.close() for p in ports])
+        us = b"\x80\0" + bytes.fromhex("020000000105")
+        cables, heard, got, speaks, agrees, deaf = {}, {}, {p: [] for p in ports}, {}, set(), set()
+
+        def bpdu(p, root, cost, bridge, flags, old=False, age=0):
+            body = (b"\0\0\0\0" if old else b"\0\0\2\2") + bytes([flags]) + root + cost.to_bytes(4) + bridge + bytes([0x80, p.n]) + bytes([age, 0, 20, 0, 2, 0, 15, 0]) + (b"" if old else b"\0")
+            p.raw(bytes.fromhex("0180c2000000") + p.mac + (len(body) + 3).to_bytes(2) + b"\x42\x42\3" + body)
+
+        def listen(p):
+            while p.s.fileno() >= 0:
+                try:
+                    f = p.s.recv(2000)
+                except OSError:
+                    return
+                if p in cables and not (deaf and f[:6] == bytes.fromhex("0180c2000000")):
+                    cables[p].raw(f)
+                if f[:6] != bytes.fromhex("0180c2000000"):
+                    got[p].append(f)
+                    continue
+                self.assertEqual((f[14:17], f[17:19], len(f) >= 60), (b"\x42\x42\3", b"\0\0", True))
+                heard.setdefault(p, []).append(f[17:14 + int.from_bytes(f[12:14])])
+                if p in agrees and f[20] == 2 and f[21] & 2:
+                    bpdu(p, f[22:30], 60000, b"\x90\0" + p.mac, 0x40 | 0x30 | 2 << 2)
+
+        def speak():
+            while a.s.fileno() >= 0:
+                for p, what in list(speaks.items()):
+                    bpdu(p, *what)
+                time.sleep(1)
+
+        def arrives(sender, text):
+            sender.send(text)
+            time.sleep(1.5)
+            return [any(text in f for f in got[p]) for p in ports]
+
+        states = lambda m: [p["stp_state"] for p in m["port_table"]][2:]  # noqa: E731
+        now = lambda: states(c.until("an inform", lambda _, m: True))  # noqa: E731
+        config = lambda v, *lines: c.queue.append(c.setparam(str(v) * 16, system_cfg=VLANS_PLAIN + "".join(x + "\n" for x in lines)))  # noqa: E731
+        rstp = ("switch.stp.version=rstp", "switch.stp.priority=32768", "switch.stp.status=enabled")
+        for p in ports:
+            threading.Thread(target=listen, args=(p,), daemon=True).start()
+        threading.Thread(target=speak, daemon=True).start()
+        with Switch(flash()) as s:
+            self.adopt(s)
+            # While it is off, its packets pass
+            bpdu(a, us, 0, us, 0, True)
+            time.sleep(2)
+            self.assertTrue(heard.get(b))
+            heard.clear()
+            # Nobody else speaks it: we are root, and all ports are open after a moment
+            config(2, *rstp)
+            c.until("spanning tree", lambda _, m: m["cfgversion"] == "2" * 16)
+            s.wait("the new network works")
+            c.until("open ports", lambda _, m: states(m) == ["forwarding"] * 3)
+            self.assertEqual((heard[a][-1][2:4], heard[a][-1][4], heard[a][-1][5:27]), (b"\2\2", 0x3C, us + bytes(4) + us + b"\x80\3"))
+            self.assertEqual(arrives(a, b"open"), [False, True, True])
+            bpdu(a, us, 0, us, 0, True)
+            time.sleep(1)
+            self.assertFalse([x for x in heard[b] if x[26:27] == b"\3"])         # no longer
+            # A better root at port 3, and a second and longer way to it at port 4
+            root = b"\x10\0" + b"\2\0\0\0\7\7"
+            speaks[a] = (root, 0, root, 0x3E)
+            speaks[b] = (root, 10000, b"\x80\0\2\0\0\0\7\x08", 0x3E)
+            c.until("one way closed", lambda _, m: states(m) == ["forwarding", "discarding", "forwarding"])
+            self.assertEqual((heard[a][-1][4] & 0x4C, heard[b][-1][4] & 0x4C), (0x48, 0x44))      # root port, alternate; both agree
+            self.assertEqual(heard[d][-1][5:27], root + (20000).to_bytes(4) + us + b"\x80\5")
+            self.assertEqual(arrives(b, b"closed"), [False, False, False])
+            who = lambda p: p.raw(bytes(b"\xff" * 6) + p.mac + b"\x08\x06\0\1\x08\0\6\4\0\1" + p.mac + bytes([192, 168, 0, 77]) + bytes(6) + bytes([192, 168, 0, 239]))  # noqa: E731
+            answers = lambda: [any(f[12:14] == b"\x08\x06" and f[21] == 2 and f[38:42] == bytes([192, 168, 0, 77]) for f in got[p]) for p in ports]  # noqa: E731
+            who(b)
+            time.sleep(1.5)
+            self.assertFalse(any(answers()))                          # nor does the switch itself listen there
+            who(d)
+            time.sleep(1.5)
+            self.assertTrue(any(answers()))
+            self.assertEqual(arrives(d, b"one way"), [True, False, False])
+            # The first way is gone: the second one opens at once
+            n = s.log().count("stp: port 04 open")
+            del speaks[a]
+            s.wait("stp: port 04 open", n + 1, 12)
+            self.assertNotIn("stp: port 04 learns", s.log())
+            c.until("the other way", lambda _, m: states(m)[1] == "forwarding")
+            self.assertEqual(arrives(d, b"other way")[1:], [True, False])
+            # A switch below us that agrees opens without waiting; a change it tells of is told to the root
+            agrees.add(d)
+            bpdu(d, b"\x90\0" + d.mac, 0, b"\x90\0" + d.mac, 0x0E)
+            time.sleep(3)
+            heard[b].clear()
+            bpdu(d, root, 60000, b"\x90\0" + d.mac, 0x39)
+            end = time.monotonic() + 6
+            while not any(x[4] & 1 for x in heard[b]):
+                self.assertLess(time.monotonic(), end)
+                time.sleep(0.1)
+            # One who only knows STP is spoken to in it
+            speaks.clear()
+            agrees.clear()
+            speaks[a] = (root, 0, root, 0, True)
+            time.sleep(8)
+            self.assertEqual(heard[d][-1][5:17], root + (20000).to_bytes(4))
+            heard[d].clear()
+            speaks[d] = (b"\x90\0" + d.mac, 0, b"\x90\0" + d.mac, 0, True)
+            time.sleep(4)
+            self.assertEqual((heard[d][-1][2:4], len(heard[d][-1])), (b"\0\0", 35))
+            speaks.clear()
+            # Off at one port: it is open, whatever is said there
+            config(3, *rstp, "switch.port.4.stp.port_mode=disabled")
+            c.until("the config", lambda _, m: m["cfgversion"] == "3" * 16)
+            speaks[a], speaks[b] = (root, 0, root, 0x3E), (root, 10000, b"\x80\0\2\0\0\0\7\x08", 0x3E)
+            time.sleep(5)
+            self.assertEqual(now(), ["forwarding"] * 3)
+            speaks.clear()
+            # A cable from port 3 to 4: one of them is closed, and loop protection has nothing to do
+            config(4, *rstp, "switch.port.3.keepalive=enabled", "switch.port.4.keepalive=enabled")
+            c.until("the config", lambda _, m: m["cfgversion"] == "4" * 16)
+            for moment in 0, 0.5, 1, 1.5:                 # it speaks every 2 seconds
+                time.sleep(moment)
+                cables[a], cables[b] = b, a
+                c.until("one end closed", lambda _, m: states(m) == ["forwarding", "discarding", "forwarding"])
+                time.sleep(7)
+                self.assertEqual(now(), ["forwarding", "discarding", "forwarding"])
+                self.assertNotIn("loop:", s.log())
+                cables.clear()
+                c.until("both open", lambda _, m: states(m) == ["forwarding"] * 3)
+            # Something in between keeps spanning tree's packets: then it is for loop protection
+            deaf.add(True)
+            cables[a], cables[b] = b, a
+            s.wait("loop: port off 04")
+            cables.clear()
+            deaf.clear()
+            # Plain STP, and another priority
+            heard.clear()
+            config(5, "switch.stp.version=stp", "switch.stp.priority=4096", "switch.stp.status=enabled")
+            s.wait("stp: port 03 learns")
+            c.until("the config", lambda _, m: m["cfgversion"] == "5" * 16 and states(m) == ["forwarding"] * 3)
+            self.assertEqual((heard[a][-1][2:4], heard[a][-1][5]), (b"\0\0", 0x10))
+            config(6, "switch.stp.version=disabled", "switch.stp.priority=32768", "switch.stp.status=disabled")
+            c.until("the config", lambda _, m: m["cfgversion"] == "6" * 16)
+            self.assertEqual(now(), ["forwarding"] * 3)
+        # Settings of a version without it: the controller is asked for its config again
+        f = bytearray(s.flash)
+        for at in (SETTINGS, SETTINGS + 0x1000):
+            if f[at:at + 4] == b"G5U3":
+                end = at + 62 + 242 + 1 + 33               # settings_t up to `sum`; `stp` is in network_t's byte 205
+                self.assertEqual(sum(f[at:end + 1]) & 255, 0x5A)
+                f[end] = f[end] + (f[at + 267] & 0xF0) & 255
+                f[at + 267] &= 0x0F
+        with Switch(f) as s:
+            c.until("an inform", lambda _, m: m["cfgversion"] == "0123456789abcdef" and not m["default"])
+
+    def test_aggregation(self):
+        self.told()
+        c = self.c
+        a, b, d = ports = [Port(n) for n in (3, 4, 5)]
+        self.addCleanup(lambda: [p.s.close() for p in ports])
+        us = bytes.fromhex("020000000105")
+        other = bytes([2, 0, 0, 0, 9, 9])
+        heard, silent = {}, set()
+        got = {p: [] for p in ports}
+
+        def partner(p):                                       # LACP as the other side speaks it
+            while p.s.fileno() >= 0:
+                try:
+                    f = p.s.recv(2000)
+                except OSError:
+                    return
+                if f[12:15] != b"\x88\x09\1":
+                    got[p].append(f)
+                    continue
+                heard[p] = f
+                self.assertEqual((f[:6], f[16:18], f[36:38], f[56:58], len(f)), (bytes.fromhex("0180c2000002"), b"\1\x14", b"\2\x14", b"\3\x10", 124))
+                if p in silent:
+                    continue
+                me = b"\xff\xff" + other + b"\0\x09\0\xff\0" + bytes([p.n])
+                in_step = f[38:52] == me and f[32] & 8
+                p.raw(f[:6] + p.mac + b"\x88\x09\1\1\1\x14" + me + bytes([0x3D if in_step else 0x0D]) + bytes(3) + b"\2\x14" + f[18:36] + b"\3\x10" + bytes(66))
+
+        def arrives(sender, text, to=b"\xff" * 6):
+            sender.send(text, to=to)
+            time.sleep(1.5)
+            return [any(text in f for f in got[p]) for p in ports]
+
+        state = lambda m: [x["active"] for x in m["port_table"][2].get("lacp_state", [])]  # noqa: E731
+        lines = "".join(f"switch.port.{n}.opmode=aggregate\nswitch.port.{n}.lag=1\n" for n in (3, 4))
+        silent |= set(ports)
+        for p in ports:
+            threading.Thread(target=partner, args=(p,), daemon=True).start()
+        with Switch(flash()) as s:
+            self.adopt(s)
+            c.queue.append(c.setparam("2" * 16, system_cfg=VLANS_PLAIN + lines))
+            said = c.until("aggregation", lambda _, m: m["cfgversion"] == "2" * 16)
+            self.assertEqual([p["op_mode"] for p in said["port_table"]], ["switch", "switch", "aggregate", "aggregate", "switch"])
+            s.wait("the new network works")
+            # Nobody speaks LACP: one of the two works by itself, and what comes in at the other one goes nowhere
+            s.wait("lag: ports 00, blocked 08")
+            self.assertEqual(arrives(d, b"one way"), [True, False, True][:2] + [False])
+            self.assertEqual(arrives(b, b"blocked"), [False, False, False])
+            self.assertEqual(arrives(a, b"works"), [False, False, True])
+            # The other side speaks it at both
+            silent.clear()
+            s.wait("lag: ports 0c, blocked 00", 1)
+            said = c.until("both", lambda _, m: state(m) == [True, True])
+            self.assertEqual([f[32] & 0x3C for f in (heard[a], heard[b])], [0x3C, 0x3C])
+            self.assertEqual([f[20:26] for f in heard.values()], [us] * 2)
+            self.assertEqual(sum(arrives(d, b"once")), 1)                    # not twice
+            self.assertEqual(arrives(a, b"not back"), [False, False, True])
+            # What is for one device leaves by either, and by the one that is left when the other one is silent
+            a.mac = b.mac = other
+            arrives(a, b"here I am")
+            self.assertEqual(sum(arrives(d, b"to you", other)), 1)
+            c.queue.append(c.setparam("3" * 16, system_cfg=VLANS_PLAIN))
+            c.until("no aggregation", lambda _, m: m["cfgversion"] == "3" * 16 and m["port_table"][3]["op_mode"] == "switch")
+            self.assertEqual(arrives(d, b"to all"), [True, True, False])
+            # Port 5 stands by for port 4, and takes over when nobody is behind that any more
+            c.queue.append(c.setparam("4" * 16, system_cfg=VLANS_PLAIN + lines.replace("port.3", "port.5")))
+            c.until("aggregation with port 5", lambda _, m: m["cfgversion"] == "4" * 16)
+            s.wait("lag: ports 08, blocked 10")
+            self.assertEqual(heard[d][32] & 0x38, 0)
+            self.assertEqual(arrives(a, b"by port 4"), [False, True, False])
+            self.assertEqual(arrives(d, b"standing by"), [False, False, False])
+            silent.add(b)
+            s.wait("lag: ports 10, blocked 08", seconds=200)
+            self.assertEqual(arrives(a, b"by port 5"), [False, False, True])
+            silent.clear()
+            s.wait("lag: ports 08, blocked 10", 2, seconds=60)
+
     def test_neighbors(self):
         self.told()
         c = self.c
@@ -571,7 +943,7 @@ switch.port.4.stormctrl.ucast=9000
             # LLDP: what it says at each port, what it hears, and that it does not pass it on
             for p in ports:
                 f = next(f for f in p.frames(90) if b"\x88\xcc" in f[12:18] and b"gs105e\x0c" not in f)      # not one from before the name
-                self.assertEqual(f[:12], bytes.fromhex("0180c200000e020000000105"))
+                self.assertEqual(f[:12], bytes.fromhex("0180c200000e000000000105"))
                 self.assertEqual(f[12:14], b"\x88\xcc")
                 self.assertIn(b"\x02\x07\x04" + bytes.fromhex("020000000105") + b"\x04\x07\x07Port %d" % p.n, f)
                 self.assertIn(b"Desk-switch", f)
@@ -585,6 +957,61 @@ switch.port.4.stormctrl.ucast=9000
             # Spanning tree of the switches around passes
             b.raw(bytes.fromhex("0180c2000000") + b.mac + b"\0\x26\x42\x42\x03 bpdu")
             self.assertTrue(any(b" bpdu" in f for f in d.frames(2)))
+
+    def test_the_controller_wakes_it(self):
+        self.told()
+        c = self.c
+        c.noop = 60
+        with Switch(flash()) as s:
+            said = self.adopt(s)
+            to = said["connect_request_ip"], said["connect_request_port"]
+            self.assertEqual(to, ("192.168.0.239", 3478))
+            time.sleep(5)
+            wake = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            self.addCleanup(wake.close)
+            n = len(c.informs)
+            for other in (b"\x88\x88\0\0", b"\0\1\0\0" + bytes(16)):          # too short, and something else
+                wake.sendto(other, to)
+            time.sleep(6)
+            self.assertEqual(len(c.informs), n)
+            c.queue.append(c.setparam("2" * 16, system_cfg="resolv.host.1.name=Office\n"))
+            wake.sendto(b"\x88\x88\0\0" + bytes(16), to)
+            c.until("the name", lambda _, m: m["hostname"] == "Office" and m["cfgversion"] == "2" * 16, 15)
+            time.sleep(3)
+            n = len(c.informs)
+            for _ in range(200):                                 # a flood of them
+                wake.sendto(b"\x88\x88\0\0" + bytes(16), to)
+                time.sleep(0.05)
+            self.assertLessEqual(len(c.informs) - n, 14)
+            self.assertEqual(json.loads(s.http("GET", "/status")[1])["unifi"], "connected")
+
+    def test_answers_longer_than_the_memory(self):
+        self.told()
+        c = self.c
+        with Switch(flash()) as s:
+            self.adopt(s)
+            filler = "".join(f"unknown.{i}=" + "x" * (i % 300) + "\n" for i in range(400))
+            self.assertGreater(len(filler), 45000)
+            config = lambda name: f"resolv.host.1.name={name}\n" + filler + VLANS + "switch.port.4.pvid=30"  # noqa: E731
+            # Right up to the end, and then not from the controller: nothing of it may count
+            for n, damage in enumerate((lambda p: p[:-1] + bytes([p[-1] ^ 1]), lambda p: p[:-20], lambda p: p + b"x",
+                                        lambda p: p[:3000] + bytes([p[3000] ^ 4]) + p[3001:])):
+                c.damage = damage
+                c.queue.append(c.setparam("a" * 16, system_cfg=config("Wrong")))
+                s.wait("unreadable answer", n + 1)
+                said = c.until("the next inform", lambda _, m: True)
+                self.assertEqual((said["hostname"], said["cfgversion"]), ("gs105e", "1" * 16))
+            self.assertNotIn("network: VLANs 02", s.log())
+            c.queue.append(c.setparam("2" * 16, system_cfg=config("Office")))
+            c.until("the config", lambda _, m: m["hostname"] == "Office" and m["cfgversion"] == "2" * 16)
+            self.assertIn("network: VLANs 02", s.log())
+            # The same names further in, a value that is no text, and characters written as numbers
+            c.queue.append({"x": {"system_cfg": "resolv.host.1.name=Wrong\n", "cfgversion": "b"}, "y": ["mgmt_cfg", "cfgversion=b"],
+                            **c.setparam("3" * 16, system_cfg="resolv.host.1.name=\u0041b\u2013\n")})
+            c.until("the name", lambda _, m: m["cfgversion"] == "3" * 16 and m["hostname"] == "Ab")
+            c.queue.append(c.setparam("4" * 16, system_cfg=None))
+            time.sleep(8)
+            self.assertEqual(c.until("an inform", lambda _, m: True)["cfgversion"], "3" * 16)
 
     def test_fixed_address(self):
         self.told()
@@ -930,6 +1357,19 @@ switch.port.4.stormctrl.ucast=9000
                     select.select([], [second], [], 20)
                     second.sendall(ask("/status"))
                     self.assertIn(b" 200 ", second.recv(100))
+
+    def test_the_same_connection_asked_for_twice(self):
+        """A SYN that comes again is answered with the same number: they may have the first answer already."""
+        a = Port(3)
+        self.addCleanup(a.s.close)
+        with Switch(flash()) as s:
+            s.up()
+            for _ in range(4):
+                a.raw(tcp(a.mac, bytes.fromhex("020000000105"), "192.168.0.77", "192.168.0.239", struct.pack(">HHIIBBHHH", 5555, 80, 1, 0, 0x50, 2, 1000, 0, 0)))
+                time.sleep(0.05)
+            numbers = [f[38:42] for f in a.frames(1) if f[:6] == a.mac and f[23:24] == b"\x06" and f[47] == 0x12]
+            self.assertGreaterEqual(len(numbers), 4)
+            self.assertEqual(len(set(numbers)), 1)
 
     def test_tcp_options_that_lead_in_circles(self):
         """An option 255 bytes long took the place in the header back to where it had been, for ever."""

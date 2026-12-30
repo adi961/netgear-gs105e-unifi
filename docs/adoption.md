@@ -50,7 +50,7 @@ On a real switch the first announcement came about 60 seconds after the start, a
 after 10 seconds, twice in a row. So it is somewhat slower than the estimate, and fast enough.
 
 In between, the switch looks at the network about every 12 ms, so the page, DHCP and ping go on. An inform and a
-connection can overlap: the memory for TLS lies behind the part of the inform's buffer that is needed before an adoption.
+connection can overlap: the memory for TLS lies behind the part of the inform's buffer that is needed before an adoption. Until then informs leave out the devices at the ports.
 
 The arithmetic takes longer for some numbers than for others. Each secret number is used for one calculation while
 somebody can watch, or for none; the certificate's key is used in multiplications only that take the same time or very

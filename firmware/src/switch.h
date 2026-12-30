@@ -14,10 +14,11 @@ typedef struct {
     uint16_t speed;            // Mbit/s
 } link_t;
 
+extern __xdata bool old_chip;  // the one in switches without -VB: Realtek's RTL8367B generation
 bool switch_start(void);       // false: not the chip this firmware is for, and nothing was changed
 void port_link(uint8_t port, __xdata link_t *out);
 void port_counter(uint8_t port, uint8_t word, uint8_t words, __xdata uint16_t *out);     // 2 or 4 words, lowest first
-uint32_t port_count(uint8_t port, uint8_t word);
+uint32_t port_count(uint8_t port, uint8_t word) __banked;
 enum { LIGHTS_NORMAL, LIGHTS_OFF = 2, LIGHTS_ON };
 void lights(uint8_t how);
 #define MIB_IN_OCTETS 0        // 4 words; the others have 2
@@ -42,6 +43,7 @@ extern __xdata uint8_t tx_buffer[];         // put the next one at tx_frame
 #define tx_frame (tx_buffer + 8)
 extern __xdata uint8_t rx_port;
 uint16_t frame_receive(void);          // its length, 0 for none
+void frame_send_far(uint16_t len) __banked;      // from our address with 2 more or less in its first byte
 void frame_send(uint16_t len);         // the chip fills in the IP, TCP and UDP checksums
 
 #endif
