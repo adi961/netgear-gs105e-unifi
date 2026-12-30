@@ -10,7 +10,7 @@ firmware writes to the chip is only checked for the right value in the right reg
 | Only one VLAN reaches the processor | the VLAN table's bit 7 | no answer from another VLAN |
 | Egress limit, 8 kbit/s steps at `0x038C` | Realtek's driver for the RTL8367C | iperf3 with a limit of 50 Mbit/s |
 | Storm control in frames, meters 12 to 31 | register numbers from Realtek's driver, meters as Netgear uses them | a broadcast flood with a limit of 100 |
-| Forced 10 and 100 Mbit/s | standard PHY registers | the link speed at the other end |
+| 10 and 100 Mbit/s as the only speed offered | standard PHY registers | speed and duplex at the other end, and no receive errors |
 | Flow control | the pause bits in what the port offers | `ethtool` at the other end |
 | The mirror port shows copies only | bit 11 of `0x121C`, Realtek's driver | tcpdump there: no broadcasts of others |
 | Lights by force, `0x1B08` and `0x1B0A` | Realtek's driver; 2 is off, 3 is on | locate |
@@ -61,6 +61,9 @@ A build with `EXTRA=-DPROBE` answers `GET /probe` with what it measured. On a sw
 - The flash has 2 MB. MAC address and serial number are at `0x1FC000`, and `0xFC000` is empty. A flash of 1 MB, like the
   one the dump in `vendor/` came from, shows the same sector at both addresses.
 - `TF0 = 0` does not clear timer 0's overflow flag; the emulator clears it. Time is kept by the timer's high byte.
+- With negotiating switched off for a fixed speed, the other end took half duplex and the switch full: receive errors, and
+  an address of zeros in the table. So the switch offers one speed only. 100 Mbit/s then carried 94, 10 carried 9, without
+  errors. This was seen on a switch without `-VB`.
 - Register `0x1336` reads `0x0041`: the clock is 62.5 MHz, and the timer counts a twelfth of it, as in the emulator.
 - Timer 2's reload value is `0xFFDF`, and a byte on the serial line takes 870 counts of timer 0. That is 57600 baud, not
   the 38400 often named for this bootloader. No adapter was connected to see it.

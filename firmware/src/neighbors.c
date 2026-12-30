@@ -68,7 +68,7 @@ void hosts_scan(uint8_t uplink)
                 mac[(i << 1) + 1] = v;
             }
             v = reg_read(0x0523) & 0x0FFF;
-            host(mac, v ? v : 1, port);
+            if (mac[0] | mac[1] | mac[2] | mac[3] | mac[4] | mac[5]) host(mac, v ? v : 1, port);    // else learned from a broken packet
         }
         if (at_uplink == 255) at_uplink--;
         if (at > 0x103F) break;

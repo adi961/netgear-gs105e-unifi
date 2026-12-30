@@ -454,6 +454,8 @@ switch.port.4.stormctrl.ucast=9000
                              [(100, True, False), (1000, True, True), (10, False, False), (1000, True, False), (1000, True, True)])
             r = trace.registers()
             self.assertEqual(r[0x2084], 0x0DE1)
+            # A fixed speed is negotiated too, but as the only one: 100 full at port 1, 10 half at port 3
+            self.assertEqual([[r[x + y] for y in (0, 4, 9)] for x in (0x2000, 0x2040)], [[0x1340, 0x0101, 0], [0x1340, 0x0021, 0]])
             limits = [r[0x38C + 2 * p] | r[0x38D + 2 * p] << 16 for p in range(5)]
             self.assertEqual(limits, [0x1FFFF, 0x1FFFF, 6250, 1, 0x1FFFF])
             # Port 3: broadcast by meter 20, 100 frames. Port 4: multicast, known or not, by 25 and 26, unknown unicast by 27
@@ -553,6 +555,7 @@ switch.port.4.stormctrl.ucast=9000
             for p in ports:
                 p.send(b"hello")
             b.send(b"hello", 30)
+            a.raw(b"\xff" * 6 + bytes(6) + b"\x88\xb5broken")   # no device has this address
             for n in range(100):                              # more than are reported
                 d.mac = bytes([2, 0, 0, 1, 9, n])
                 d.send(b"hello")

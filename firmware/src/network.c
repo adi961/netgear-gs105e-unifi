@@ -243,7 +243,7 @@ void network_start(void)
 // Speed, duplex, flow control, on and off: only where something changed, because the link goes down for it
 static void phy(uint8_t p, uint8_t link, bool pause, bool off)
 {
-    static const __code uint16_t forced[] = {0, 0x0000, 0x2000};
+    static const __code uint16_t only[] = {0, 0x0020, 0x0080, 0};     // 10 and 100 half duplex; full is the bit above
     uint16_t base = 0x2000 + ((uint16_t)p << 5), offer = pause ? 0x0C00 : 0;
     uint8_t want = off ? 0x80 : link | (pause ? 0x40 : 0), speed = link & 3;
     if (want == phy_now[p]) return;
@@ -254,11 +254,11 @@ static void phy(uint8_t p, uint8_t link, bool pause, bool off)
         reg_write(base + 4, 0x01E1 | offer);
         reg_write(base + 9, 0x0200);
         reg_write(base, 0x1340);
-    } else if (speed == 3) {               // gigabit cannot be had without negotiating: offer nothing else
-        reg_write(base + 4, 0x0001 | offer);
-        reg_write(base + 9, link & LINK_FULL ? 0x0200 : 0x0100);
+    } else {               // offer nothing else, but negotiate: who gets no answer takes half duplex, and packets break
+        reg_write(base + 4, 0x0001 | offer | (link & LINK_FULL ? only[speed] << 1 : only[speed]));
+        reg_write(base + 9, speed != 3 ? 0 : link & LINK_FULL ? 0x0200 : 0x0100);
         reg_write(base, 0x1340);
-    } else reg_write(base, forced[speed] | (link & LINK_FULL ? 0x0100 : 0));
+    }
 }
 
 // The limits for each port use the four meters Netgear's firmware uses for it.
