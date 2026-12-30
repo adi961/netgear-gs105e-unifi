@@ -475,6 +475,10 @@ static void tcp_in(uint16_t len)
     ack = get32(t + 8);
 
     if ((flags & (SYN | ACK | RST)) == SYN) {
+        if (ours && tcp.state == TCP_SYN_SEEN && tcp.ack == seq + 1) {       // the same again: another number would not fit the first answer
+            tcp_push();
+            return;
+        }
         // Browsers open connections ahead and say nothing on them. Such a one gives way after half a second; before that
         // its request may be on the way. A busy one does not, and the caller tries again after a second.
         if (!ours && tcp.state != TCP_LISTEN && (tcp.got_data || (uint16_t)(ticks - tcp.sent_at) < TICKS_PER_SECOND / 2)) return;

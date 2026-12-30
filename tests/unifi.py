@@ -931,6 +931,19 @@ switch.port.4.stormctrl.ucast=9000
                     second.sendall(ask("/status"))
                     self.assertIn(b" 200 ", second.recv(100))
 
+    def test_the_same_connection_asked_for_twice(self):
+        """A SYN that comes again is answered with the same number: they may have the first answer already."""
+        a = Port(3)
+        self.addCleanup(a.s.close)
+        with Switch(flash()) as s:
+            s.up()
+            for _ in range(4):
+                a.raw(tcp(a.mac, bytes.fromhex("020000000105"), "192.168.0.77", "192.168.0.239", struct.pack(">HHIIBBHHH", 5555, 80, 1, 0, 0x50, 2, 1000, 0, 0)))
+                time.sleep(0.05)
+            numbers = [f[38:42] for f in a.frames(1) if f[:6] == a.mac and f[23:24] == b"\x06" and f[47] == 0x12]
+            self.assertGreaterEqual(len(numbers), 4)
+            self.assertEqual(len(set(numbers)), 1)
+
     def test_tcp_options_that_lead_in_circles(self):
         """An option 255 bytes long took the place in the header back to where it had been, for ever."""
         a = Port(3)
